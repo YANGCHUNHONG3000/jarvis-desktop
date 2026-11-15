@@ -10,10 +10,10 @@ recordings, conversations, memory databases, captured documents and downloaded
 runtimes/model weights are absent. The public default art is original MIT
 geometric artwork, compatible with the six-frame and startup contracts.
 
-On this exported tree, 73 focused offline tests passed and 2 existing cases
+On this exported tree, 116 focused offline tests passed and 2 existing cases
 skipped. Deterministic smoke processed 2/2 turns; all 5 invariants passed, with
 zero network, credentials or audio devices. The voice builder produced a
-114-file bundle (plus its bundle manifest) using only this public tree. These are source/packaging checks,
+280-file bundle (plus its bundle manifest) using only this public tree. These are source/packaging checks,
 not a fresh-machine install, real cloud activation or microphone acceptance.
 
 DSH's legacy native restart failure 0xC0000409 is not claimed fixed. A separate
@@ -171,3 +171,5 @@ and exposing the verified cross-site follow-up entry in the main GUI.
 The legacy provider protocol demo is excluded pending redistribution permission; the current SSE companion remains included. Public setup does not ship pre-enabled wake settings or any audio cache.
 
 The optional legacy provider now loads its external protocol dependency only when that provider is constructed. Missing dependencies fail before starting its loop or network; deterministic smoke and the SSE companion do not require the sample. This release-specific import-boundary fix does not change private frozen Runtime files.
+
+The final source freeze also includes the concurrently completed voice-to-WorkBuddy and default-device recovery commits (source 847a188). The voice route is opt-in, bound to the current utterance and text-output scope; remote delivery that is unknown cannot be resent. Device changes are handled only after stream shutdown and accounting, and explicit stop remains effective. Neither physical hot-plug accuracy nor unrestricted remote app control is claimed.

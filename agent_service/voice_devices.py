@@ -1,6 +1,26 @@
 """Portable device selection without opening an audio stream."""
 import json
+from pathlib import Path
+import uuid
 from .voice_paths import data_path
+
+
+class DevicePolicy:
+    def __init__(self,path=None):self.path=Path(path) if path is not None else data_path('voice_device_switching.json')
+    def read(self):
+        if not self.path.exists():
+            legacy=data_path('voice_devices.json').exists() or data_path('agent_service/voice-cloud-permission.json').exists()
+            return dict(schema=1,enabled=not legacy)
+        try:
+            value=json.loads(self.path.read_text(encoding='utf-8'))
+            if type(value) is not dict or set(value)!={'schema','enabled'} or type(value['schema']) is not int or value['schema']!=1 or type(value['enabled']) is not bool:raise ValueError()
+            return value
+        except (OSError,ValueError,KeyError,TypeError):raise ValueError('voice_device_policy_invalid') from None
+    def update(self,enabled):
+        if type(enabled) is not bool:raise ValueError('voice_device_policy_invalid')
+        value=dict(schema=1,enabled=enabled);self.path.parent.mkdir(parents=True,exist_ok=True)
+        temp=self.path.with_name(self.path.name+'.'+uuid.uuid4().hex+'.tmp')
+        temp.write_text(json.dumps(value),encoding='utf-8');temp.replace(self.path);return value
 
 
 def inventory(sd=None):
@@ -25,11 +45,14 @@ def save_devices(input_id, output_id, sd=None):
     path.write_text(json.dumps(dict(schema=1, **selected), ensure_ascii=False), encoding='utf-8')
 
 
-def selected_device_info(sd=None):
+def selected_device_info(sd=None,*,automatic=None):
     if sd is None:
         import sounddevice as sd
     path = data_path('voice_devices.json')
-    if path.exists():
+    follow_default=DevicePolicy().read()['enabled'] if automatic is None else automatic
+    if follow_default:
+        input_id,output_id=map(int,sd.default.device)
+    elif path.exists():
         try:
             value = json.loads(path.read_text(encoding='utf-8'))
             if (type(value) is not dict or set(value) != {'schema','input','output'}

@@ -323,7 +323,7 @@ class VoiceDeepSeekClient(CloudClient):
         return super()._read(response, started, limit=limit)
 
     def reply(self, system, history, user, *, memory_context=None,acoustic_context=None,voice_persona=None,initiative_context=None,
-              capabilities=None, images_png=None, admit_extra=None):
+              capabilities=None, images_png=None, admit_extra=None, workbuddy_turn=None):
         _require(type(history) is list and type(user) is str and bool(user.strip()),
                  'voice_chat_input_invalid')
         from .voice_time import current_time_context, TIME_GUIDE
@@ -338,7 +338,8 @@ class VoiceDeepSeekClient(CloudClient):
         if capabilities is not None:
             from .voice_capabilities import capability_reply
             return capability_reply(self, system, content, capabilities, images_png, voice_persona,
-                initiative_context, admit_extra if admit_extra is not None else lambda stage: None)
+                initiative_context, admit_extra if admit_extra is not None else lambda stage: None,
+                workbuddy_turn=workbuddy_turn)
         _require(not images_png, 'voice_vision_provider_required')
         if initiative_context is not None:
             from .voice_initiative_policy import POLICY, FEEDBACK_GUIDE

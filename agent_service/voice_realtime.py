@@ -472,6 +472,26 @@ class RealtimeConversation:
                 model = self.model_factory(should_stop=lambda: False)
                 extra = (dict(capabilities=self.capabilities, images_png=segment.images if manual else None,
                     admit_extra=lambda stage:self.admit(job,stage)) if self.capabilities is not None else {})
+                workbuddy_policy_receipts = []
+                def authorize_workbuddy_policy(policy):
+                    self.admit(job, 'authorizing_workbuddy')
+                    receipt = self.initiative.apply_feedback(policy, text, job.row['id'],
+                        initiative_revision, with_receipt=True)
+                    workbuddy_policy_receipts.append(receipt)
+                    self.update(job, initiative_feedback_status='parsed_json' if policy is not None else 'missing')
+                    if not receipt['accepted']:
+                        self.update(job, initiative_feedback_error=receipt['error'])
+                        raise VoiceCloudError('voice_initiative_feedback_rejected')
+                    if receipt['quiet']:
+                        self.interrupt('user_requested_quiet')
+                        raise TurnInterrupted()
+                    self.admit(job, 'authorizing_workbuddy')
+                if getattr(self.capabilities, 'workbuddy', None) is not None:
+                    from .voice_workbuddy import WorkBuddyTurn
+                    extra['workbuddy_turn'] = WorkBuddyTurn(job.row['id'],
+                        lambda: self.stop_event.is_set() or job.interrupted.is_set(),
+                        lambda value: self.update(job, workbuddy=deepcopy(value)),
+                        authorize_workbuddy_policy if initiative_context is not None else None)
                 phase = time.monotonic()
                 if self.expression is not None:
                     if manual:
@@ -497,8 +517,9 @@ class RealtimeConversation:
                         **extra,
                         **({'initiative_context':initiative_context} if initiative_context is not None else {}))
                 if initiative_context is not None:
-                    feedback_receipt=self.initiative.apply_feedback(getattr(model,'last_initiative',None),text,
-                        job.row['id'],initiative_revision,with_receipt=True)
+                    feedback_receipt=(workbuddy_policy_receipts[0] if workbuddy_policy_receipts else
+                        self.initiative.apply_feedback(getattr(model,'last_initiative',None),text,
+                        job.row['id'],initiative_revision,with_receipt=True))
                     quiet=feedback_receipt['quiet']
                     self.update(job,initiative_feedback_status=getattr(model,'last_initiative_status','missing'))
                     if not feedback_receipt['accepted']:
@@ -600,6 +621,7 @@ class RealtimeConversation:
                 model_failure=deepcopy(getattr(model, 'last_failure', None)),
                 capability_calls=deepcopy(getattr(model,'last_calls',[])),
                 sources=deepcopy(getattr(model,'last_sources',[])),
+                workbuddy_result=deepcopy(getattr(model,'last_workbuddy_result',None)),
                 tts_call=tts_receipt, tts_calls=tts_calls, producer_end_monotonic=time.monotonic())
             try:
                 if model is not None:

@@ -7,6 +7,7 @@ An independent Windows personal assistant developed through human–AI collabora
 ## Implemented capabilities
 
 - Chinese ASR/LLM/TTS conversation, local wake-word gating, headphone interruption, configurable startup presentation and a six-state desktop avatar. The realtime setup uses your own DeepSeek and Doubao voice API access.
+- Automatic default-device change recovery after safe stream shutdown; stopped sessions stay stopped. Optional voice requests can route bounded text-output work to an explicitly enabled local WorkBuddy instance.
 - Cross-session local memory with review, correction, disabling and restoring of records; user preferences and optional proactive contact. Quiet requests and explicit stop take precedence.
 - Optional search, public-page reading and explicitly selected images/screenshots. Private, dynamic and login-only pages are not guaranteed.
 - Supported browser interaction and WPS Word/Excel copy editing with reviewed scope, format/formula preservation, source verification and artifact handoff.

@@ -84,13 +84,14 @@ class DeepSeekVision:
 
 
 class CompanionCapabilities:
-    def __init__(self, settings=None, *, search_providers=None, vision_providers=None, fetch_providers=None):
+    def __init__(self, settings=None, *, search_providers=None, vision_providers=None, fetch_providers=None, workbuddy=None):
         from .voice_search import DeepSeekSearch
         from .voice_fetch import DeepSeekFetch
         self.settings = settings if settings is not None else CapabilitySettings()
         self.search_providers = {'deepseek': DeepSeekSearch} if search_providers is None else dict(search_providers)
         self.vision_providers = {'deepseek': DeepSeekVision} if vision_providers is None else dict(vision_providers)
         self.fetch_providers = {'deepseek': DeepSeekFetch} if fetch_providers is None else dict(fetch_providers)
+        self.workbuddy = workbuddy
 
     def selected(self):
         names = self.settings.read()
@@ -187,13 +188,14 @@ def parse_web_reply(raw, persona, *, initiative, search_allowed, fetch_allowed):
     return value['reply'], control, policy if initiative and not missing_policy else None, query, urls
 
 
-def capability_reply(client, system, content, capabilities, images, persona, initiative_context, admit):
+def capability_reply(client, system, content, capabilities, images, persona, initiative_context, admit, workbuddy_turn=None):
     from copy import deepcopy
     from .voice_cloud import paid_voice_scope
     from .voice_expression import CONTROL_GUIDE
     from .voice_initiative_policy import POLICY, FEEDBACK_GUIDE
     from .voice_time import TIME_GUIDE
     from .voice_fetch import user_page_urls, page_identity
+    from .voice_workbuddy import GUIDE as WORKBUDDY_GUIDE, RESULT_GUIDE, extract_action, WorkBuddyTurn
     selected = capabilities.selected()
     images = validate_png_images(images)
     if images and selected['vision'] is None:
@@ -201,18 +203,30 @@ def capability_reply(client, system, content, capabilities, images, persona, ini
     base_system = system.replace(CONTROL_GUIDE, '')+'\n'+TIME_GUIDE
     system = base_system
     guide = CAPABILITY_GUIDE
+    workbuddy = getattr(capabilities, 'workbuddy', None)
+    workbuddy_enabled = (workbuddy is not None and workbuddy.enabled()
+                         and isinstance(workbuddy_turn, WorkBuddyTurn) and not images)
     if initiative_context is not None:
         content['initiative_context'] = initiative_context
         # One unambiguous wire template, retaining the original policy semantics.
         system += '\n'+POLICY+'\n'+FEEDBACK_GUIDE[FEEDBACK_GUIDE.index('facts可增量'):]
         guide=guide.replace('"initiative":null', '"initiative":{"facts":[],"quiet":{"mode":"keep","until":null,"evidence":""},"next_review_at":null,"strategy":"等待"}')
         guide+='\n本轮主动策略已启用。即使用户只问知识而不设提醒，也必须给出完整keep策略，不能initiative:null。'
+    if workbuddy_enabled:
+        base_system = base_system.replace('当前没有桌面工具或提醒权限。',
+            '当前仅可经WorkBuddy新建文本成果，没有其他桌面或提醒权限。')
+        system = system.replace('当前没有桌面工具或提醒权限。',
+            '当前仅可经WorkBuddy新建文本成果，没有其他桌面或提醒权限。')
+        guide += '\n' + WORKBUDDY_GUIDE
     system += '\n'+guide
     given_urls=user_page_urls(content['user'])
     content.update(search_available=selected['search'] is not None, fetch_available=selected['fetch'] is not None,
         user_urls=given_urls,persona=persona,attached_images=image_receipts(images))
+    if workbuddy_enabled:
+        content.update(workbuddy_available=True, workbuddy_previous=workbuddy.recent())
     client.last_calls, client.last_sources = [], []
     client.last_initiative, client.last_voice_control = None, None
+    client.last_workbuddy_result = None
     client.last_initiative_status = 'missing' if initiative_context is not None else 'disabled'
     client._initiative_json = True
     def completion(stage):
@@ -232,9 +246,34 @@ def capability_reply(client, system, content, capabilities, images, persona, ini
     try:
         raw = completion('route_or_reply')
         client.last_capability_plan_raw = raw
-        reply, control, policy, query, urls = parse_web_reply(raw, persona,
+        parsed, workbuddy_action = extract_action(raw, content['user'], workbuddy_enabled)
+        reply, control, policy, query, urls = parse_web_reply(parsed, persona,
             initiative=initiative_context is not None, search_allowed=selected['search'] is not None,
             fetch_allowed=selected['fetch'] is not None)
+        if workbuddy_action is not None:
+            if initiative_context is not None:
+                if not callable(workbuddy_turn.authorize_policy):
+                    raise ValueError('voice_workbuddy_policy_gate_required')
+                workbuddy_turn.authorize_policy(policy)
+            result = workbuddy.run(content['user'], workbuddy_turn, admit)
+            client.last_workbuddy_result = deepcopy(result)
+            if result['state'] == 'completed':
+                content.pop('initiative_context', None)
+                content.update(workbuddy_available=False, workbuddy_result=result)
+                system = base_system + '\n' + CAPABILITY_GUIDE + '\n' + RESULT_GUIDE
+                admit('summarizing_workbuddy')
+                raw = completion('workbuddy_result_reply')
+                parsed, _ = extract_action(raw, content['user'], False)
+                reply, control, _, _, _ = parse_web_reply(parsed, persona, initiative=False,
+                    search_allowed=False, fetch_allowed=False)
+                reply = 'WorkBuddy 任务已完成，成果已经核验收回。' + reply.strip()
+            else:
+                reply = result['speech']
+            client.last_voice_control = control
+            client.last_initiative = policy
+            client.last_initiative_status = ('parsed_json' if policy is not None else 'missing') if initiative_context is not None else 'disabled'
+            return reply.strip()
+        content['workbuddy_available'] = False
         parse_read_urls(urls,set(given_urls))
         sources=[];pages=[];attempted=set();queries=set();search_history=[]
         def add_source(row):

@@ -7,6 +7,7 @@ pywebrtc-audio==0.1.0
 torch==2.4.1
 torchaudio==2.4.1
 Pillow==11.3.0
+SoundCard==0.4.6
 sherpa-onnx==2.0.1
 sherpa-onnx-core==2.0.1
 # ONNX sessions explicitly use CPUExecutionProvider; no GPU is required.

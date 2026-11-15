@@ -20,3 +20,8 @@ Used as an installed CPU keyword-spotting dependency. See APACHE-LICENSE and whe
 Chinese WenetSpeech 3.3M keyword model: publisher pkufool, Apache License 2.0.
 Publisher model card and pinned byte manifest: assets/voice_wake/.
 https://modelscope.cn/models/pkufool/sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01
+
+SoundCard 0.4.6, BSD 3-clause, Copyright (c) 2016 Bastian Bechtold.
+https://github.com/bastibe/SoundCard
+Used only for live WASAPI endpoint discovery in an isolated worker; its audio
+recording/playback implementations are not used. See SOUNDCARD-LICENSE.

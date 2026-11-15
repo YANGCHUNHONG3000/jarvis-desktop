@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "source_commit": "1897542d42cfb85a2252a999dee20dc0ac552ea3",
+  "source_commit": "847a1889e5e8d63bfafa482d469060a8b67b9b67",
   "public_parent": "b373afa5b7cb57d0cb0f666b8a64fda6867b316c",
   "release_date": "2026-11-14",
   "mode": "independent public snapshot; no private commit history",
@@ -12,13 +12,15 @@
     "wake and local memory",
     "avatar and startup",
     "isolated voice installer",
-    "local diagnostic export"
+    "local diagnostic export",
+    "voice-to-WorkBuddy bounded text tool",
+    "default audio device recovery"
   ],
   "checks": {
-    "offline_passed": 73,
+    "offline_passed": 116,
     "offline_skipped": 2,
     "smoke_invariants_passed": 5,
-    "voice_bundle_content_files": 114,
+    "voice_bundle_content_files": 280,
     "voice_bundle_manifest_entries": 1,
     "paid_calls": 0
   },

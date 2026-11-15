@@ -40,7 +40,7 @@ def fingerprint():
     return sha256(json.dumps(values, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
 
 
-def configure(deepseek, doubao, input_id, output_id, *, consent, headphones, asr_resource):
+def configure(deepseek, doubao, input_id, output_id, *, consent, headphones, asr_resource,auto_devices=True):
     if not isolated():
         raise ValueError('voice_profile_required')
     if consent is not True or headphones is not True:
@@ -48,10 +48,12 @@ def configure(deepseek, doubao, input_id, output_id, *, consent, headphones, asr
     if asr_resource not in ('volc.bigasr.sauc.duration', 'volc.seedasr.sauc.duration'):
         raise ValueError('voice_asr_resource_invalid')
     from .voice_devices import save_devices
+    from .voice_devices import DevicePolicy
     from .voice_credentials import save_keys
     from .budget import BudgetLedger
     from .voice_cloud import SPEAKER, DEFAULT_LEDGER
     save_devices(input_id, output_id)
+    DevicePolicy().update(auto_devices)
     save_keys(deepseek, doubao)
     _write(model_permission(), {'authorized':True, 'provider':'deepseek', 'model':'deepseek-flash',
         'timezone':'America/New_York', 'budget_mode':'unlimited', 'daily_limit_cny':None,
@@ -247,6 +249,12 @@ class SetupWindow:
         self.inputs = [d for d in inventory() if d['input']]
         self.outputs = [d for d in inventory() if d['output']]
         self.devices = []
+        from .voice_devices import DevicePolicy
+        self.auto_devices=tk.BooleanVar(value=DevicePolicy().read()['enabled'])
+        def device_mode():
+            for combo in self.devices:combo.configure(state='disabled' if self.auto_devices.get() else 'readonly')
+        ttk.Checkbutton(frame,text='自动跟随Windows默认麦克风和输出设备；关闭后手动选择。',
+            variable=self.auto_devices,command=device_mode).pack(anchor='w',pady=4)
         try:
             saved_devices = json.loads(data_path('voice_devices.json').read_text(encoding='utf-8'))
         except (OSError,ValueError):
@@ -262,6 +270,7 @@ class SetupWindow:
                     {'name':d['name'],'host':d['host']}==saved_devices.get(key)), None)
                 combo.current(preferred if preferred is not None else next((i for i,d in enumerate(items) if d['id']==default),0))
             self.devices.append(combo)
+        device_mode()
         self.resource = ttk.Combobox(frame, state='readonly', values=['豆包ASR 2.0（新账号）','豆包ASR 1.0（已开通旧账号）'])
         self.resource.current(0); self.resource.pack(anchor='w', pady=8)
         try:
@@ -327,11 +336,16 @@ class SetupWindow:
     def save(self):
         try:
             inputs,outputs = self.devices
-            if inputs.current()<0 or outputs.current()<0:
+            auto=self.auto_devices.get()
+            if auto and self.consent.get() and self.headphones.get():
+                from .voice_device_switch import refresh_backend
+                selected=refresh_backend()
+                input_id,output_id=selected['input_id'],selected['output_id']
+            elif inputs.current()<0 or outputs.current()<0:
                 raise ValueError('voice_audio_device_missing')
-            result = configure(*(e.get() for e in self.keys), self.inputs[inputs.current()]['id'],
-                self.outputs[outputs.current()]['id'], consent=self.consent.get(), headphones=self.headphones.get(),
-                asr_resource=('volc.seedasr.sauc.duration' if self.resource.current()==0 else 'volc.bigasr.sauc.duration'))
+            else:input_id,output_id=self.inputs[inputs.current()]['id'],self.outputs[outputs.current()]['id']
+            result = configure(*(e.get() for e in self.keys), input_id,output_id,consent=self.consent.get(), headphones=self.headphones.get(),
+                asr_resource=('volc.seedasr.sauc.duration' if self.resource.current()==0 else 'volc.bigasr.sauc.duration'),auto_devices=auto)
             for entry in self.keys:
                 entry.delete(0,'end')
             self.status.set('配置已加密保存；下一步准备模型，再联网检测。')

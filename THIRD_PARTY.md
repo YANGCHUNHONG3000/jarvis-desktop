@@ -49,3 +49,5 @@ obtain the dependency yourself under the provider's terms from the
 [official protocol page](https://www.volcengine.com/docs/6561/2532486) and point
 JARVIS_TTS_PROTOCOL_PATH at your local copy. The project MIT grant does not
 relicense that external sample. Do not add it to a redistributed bundle.
+
+SoundCard 0.4.6 (BSD-3-Clause) is used only for default endpoint discovery in a separate process. The complete license is in agent_service/_vendor/SOUNDCARD-LICENSE; actual capture/playback still uses sounddevice.

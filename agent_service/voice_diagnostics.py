@@ -29,7 +29,7 @@ STATES={'preparing','ready','listening','draining','stopped','failed','processin
         'starting','running','exited','pending','settled','unknown','accounting_fault','PASS','FAIL','SKIP'}
 EVENTS={'app_start','app_close','status','heartbeat','turn','exception'}
 STAGES={'recognizing','reading_question','thinking','searching','reading_webpage','selecting_webpages',
-        'thinking_after_read','thinking_after_search','synthesizing'}
+        'thinking_after_read','thinking_after_search','synthesizing','idle','draining','waiting_device','preparing','retry','blocked'}
 ERROR_TYPES={'Exception','ValueError','RuntimeError','OSError','FileNotFoundError','PermissionError','ImportError',
     'ModuleNotFoundError','TypeError','KeyError','AttributeError','TclError','VoiceCloudError','ModelError','TimeoutError'}
 MODULES={'numpy','sounddevice','scipy','soundfile','torch','torchaudio','silero_vad','sherpa_onnx','onnxruntime',
@@ -39,7 +39,7 @@ NUMBERS={'number','input_audio_seconds','asr_seconds','model_seconds','tts_secon
     'synthesized_characters','capture_callbacks','capture_dropped_frames','normal_end_silence_ms',
     'total','accepted','rejected','charged_micro','prompt_tokens','completion_tokens','total_tokens','request_count',
     'exit_code','attempts','line','errno','winerror','http_status','rendered_pcm_bytes','last_server_code',
-    'output_pcm_bytes','output_audio_seconds','input_characters','first_pcm_seconds','reserved_micro'}
+    'output_pcm_bytes','output_audio_seconds','input_characters','first_pcm_seconds','reserved_micro','device_reconnects','device_attempts'}
 FLAGS={'played','interrupted','tts_text_complete','tts_drain_completed','output_discarded','quiet_requested',
     'microphone_active','speaker_active','aec_degraded','enabled','awake','review_hold','planning','quiet'}
 
@@ -64,6 +64,7 @@ def scalars(value):
             or (k in FLAGS and type(v) is bool)}
     for key in ('state','status','producer_state'):
         if value.get(key) in STATES:result[key]=value[key]
+    if value.get('stage') in STAGES:result['stage']=value['stage']
     for key in ('error_code','error','preparation_error','initiative_feedback_error'):
         if code(value.get(key)):result[key]=code(value[key])
     return result
@@ -97,6 +98,7 @@ def state_summary(value):
     audio=value.get('audio') if isinstance(value.get('audio'),dict) else {}
     result['admission']=scalars(value.get('admission',audio.get('admission')))
     result['wake']=scalars(value.get('wake'));result['initiative']=scalars(value.get('initiative'))
+    result['device_switch']=scalars(value.get('device_switch'))
     active=value.get('active') or next((r for r in reversed(value.get('turns',[])) if isinstance(r,dict) and r.get('state')=='processing'),{})
     if not isinstance(active,dict):active={}
     result['active']=scalars(active)
@@ -174,7 +176,9 @@ class DiagnosticSession:
 
     def observe(self,snapshot):
         active=next((r for r in reversed(snapshot.get('turns',[])) if r.get('state')=='processing'),{})
-        key=(snapshot.get('status'),active.get('id'),active.get('stage'),code(snapshot.get('error_code')),code(snapshot.get('preparation_error')))
+        device=snapshot.get('device_switch') or {}
+        key=(snapshot.get('status'),active.get('id'),active.get('stage'),code(snapshot.get('error_code')),code(snapshot.get('preparation_error')),
+            device.get('stage'),device.get('error'))
         if key!=self.last_status:self.emit('status',snapshot);self.last_status=key
         now=time.monotonic()
         if now-self.last_heartbeat>=30:self.emit('heartbeat',snapshot);self.last_heartbeat=now

@@ -44,8 +44,11 @@ class RealtimeWindow:
         from .voice_wake import WakeSettings
         self.wake_settings=WakeSettings();self.wake_enabled=self.wake_settings.read()['enabled']
         from .voice_capabilities import CapabilitySettings, CompanionCapabilities
+        from .voice_workbuddy import VoiceWorkBuddy, VoiceWorkBuddySettings
         self.capability_settings=CapabilitySettings()
-        self.capabilities=CompanionCapabilities(self.capability_settings)
+        self.workbuddy_settings=VoiceWorkBuddySettings()
+        self.workbuddy=VoiceWorkBuddy(self.workbuddy_settings)
+        self.capabilities=CompanionCapabilities(self.capability_settings,workbuddy=self.workbuddy)
         capability_names=self.capability_settings.read()
         self.pending_image=None
         self.rejected_segments = 0
@@ -90,8 +93,14 @@ class RealtimeWindow:
         frame = ttk.Frame(shell, padding=(20,20,20,14))
         frame.pack(fill='both', expand=True)
         ttk.Label(frame, text='贾维斯 · 连续语音对话', font=('Microsoft YaHei UI', 16)).pack(anchor='w')
-        ttk.Label(frame, text='DeepSeek ＋ 豆包 · 应用直连 · '+self.device['input_name'],
-                  font=('Microsoft YaHei UI', 11)).pack(anchor='w', pady=8)
+        self.device_label=tk.StringVar(value='麦克风：'+self.device['input_name']+'；输出：'+self.device['output_name'])
+        ttk.Label(frame,textvariable=self.device_label,wraplength=870,font=('Microsoft YaHei UI',11)).pack(anchor='w',pady=8)
+        from .voice_devices import DevicePolicy
+        self.device_auto=tk.BooleanVar(value=DevicePolicy().read()['enabled'])
+        ttk.Checkbutton(frame,text='自动跟随Windows默认输入/输出（默认输出可能切换到扬声器）',
+            variable=self.device_auto,command=self.toggle_device_auto).pack(anchor='w')
+        self.device_status=tk.StringVar(value='正在准备设备检测。')
+        ttk.Label(frame,textvariable=self.device_status,wraplength=870).pack(anchor='w')
         ttk.Label(frame, text=('耳机模式：按人声打断，不逐句验声纹。请保持使用耳机。'
             if self.interaction_mode == 'headphones' else '本人模式：每句通过声纹校验后才接话和打断。')).pack(anchor='w')
         ttk.Label(frame, text=('开场后自动本地待机，叫“贾维斯”开始聊，说“回到待机”重新待命。\n' if self.wake_enabled else
@@ -128,6 +137,11 @@ class RealtimeWindow:
         ttk.Checkbutton(options,text='允许读取网页全文',variable=self.fetch_enabled,command=self.save_capabilities).pack(side='left',padx=8)
         ttk.Checkbutton(options,text='允许发送图片',variable=self.vision_enabled,command=self.save_capabilities).pack(side='left',padx=12)
         ttk.Label(options,text='DeepSeek · 开关对下一问题生效').pack(side='left')
+        workbuddy_row=ttk.Frame(frame);workbuddy_row.pack(fill='x',pady=3)
+        self.workbuddy_enabled=tk.BooleanVar(value=self.workbuddy_settings.read()['enabled'])
+        ttk.Checkbutton(workbuddy_row,text='允许将明确的口述文本任务交给 WorkBuddy（会操作桌面）',
+            variable=self.workbuddy_enabled,command=lambda:self.workbuddy_settings.save(self.workbuddy_enabled.get())).pack(side='left')
+        ttk.Button(workbuddy_row,text='打开最近 WorkBuddy 成果',command=self.open_workbuddy_result).pack(side='left',padx=8)
         picture=ttk.Frame(frame);picture.pack(fill='x',pady=3)
         ttk.Button(picture,text='选择图片…',command=self.choose_image).pack(side='left')
         ttk.Button(picture,text='手动截图…',command=self.screenshot).pack(side='left',padx=6)
@@ -166,7 +180,27 @@ class RealtimeWindow:
         self.save()
         self.prepare_thread = threading.Thread(target=self.prepare, daemon=True)
         self.prepare_thread.start()
+        from .voice_device_switch import DeviceSwitch
+        self.device_switch=DeviceSwitch(self)
         self.root.after(100, self.poll)
+
+    def toggle_device_auto(self):
+        try:self.device_switch.set_enabled(self.device_auto.get())
+        except Exception:
+            self.device_auto.set(self.device_switch.enabled)
+            self.status.set('设备模式未更改，请停止聊天后检查当前设备或重新配置。')
+
+    def replace_audio_device(self,device):
+        # The supervisor calls only after the old session and all owners close.
+        self.save()
+        folder=data_path('voice_realtime')/uuid.uuid4().hex;folder.mkdir(parents=True)
+        self.folder=folder;self.before=ledger_rows()
+        self.device=device;self.device_label.set('麦克风：'+device['input_name']+'；输出：'+device['output_name'])
+        self.engine=self.runtime=self.memory=self.expression=None
+        self.finished_turns=0;self.rejected_segments=0;self.preparation_error=None
+        self.management_return=True;self.start_button.configure(state='disabled')
+        self.status.set('正在连接新设备并恢复当前有效记忆，开场语音不会重播。')
+        self.prepare_thread=threading.Thread(target=self.prepare,daemon=True);self.prepare_thread.start()
 
     def _avatar_visibility(self,enabled):
         self.avatar_enabled.set(enabled)
@@ -329,6 +363,17 @@ class RealtimeWindow:
         self.capability_settings.save(search=self.search_enabled.get(),vision=self.vision_enabled.get(),fetch=self.fetch_enabled.get())
         if not self.vision_enabled.get():self.remove_image()
 
+    def open_workbuddy_result(self):
+        try:
+            state=self.workbuddy.recent()
+            if not state or state['state']!='collected':
+                self.status.set('尚无已核验收回的 WorkBuddy 成果。');return
+            path=self.workbuddy.store.folder(state['task_id'])/'collected'
+            import os
+            os.startfile(path)
+        except (OSError,ValueError):
+            self.status.set('WorkBuddy 成果目前无法核验，未打开其他目录。')
+
     def remove_image(self):
         self.pending_image=None
         self.image_detail.set('未附图片；截图/选图先在本地预览，点击发送才上传。')
@@ -405,6 +450,7 @@ class RealtimeWindow:
             implementation_sha256=self.implementation,
             prior_ledger_rows_changed=[k for k, v in self.before.items() if current.get(k) != v],
             new_reservation_ids=sorted(set(current)-set(self.before)))
+        if hasattr(self,'device_switch'):state['device_switch']=self.device_switch.diagnostics()
         if self.startup is not None:
             state['startup']=dict(phase=self.startup.phase,history=self.startup.history,
                 busy=self.startup.busy,result=self.startup.result)
@@ -419,6 +465,10 @@ class RealtimeWindow:
 
     def start(self,auto=False):
         if self.memory_management_pending or self.memory_manager is not None:return
+        if hasattr(self,'device_switch') and self.device_switch.enabled and (self.device_switch.busy or
+                not auto and self.engine is not None and self.engine.done.is_set()):
+            if not auto:self.device_switch.manual_start()
+            self.status.set('等待设备连接完成后自动继续。');return
         if self.engine is None or self.closing:
             return
         if self.startup is not None and (self.startup.busy or self.startup.window is not None):
@@ -435,6 +485,7 @@ class RealtimeWindow:
         self.stop_button.configure(state='normal')
         self.status.set('正在打开收音和播音设备……')
         self.management_return=False
+        if hasattr(self,'device_switch'):self.device_switch.started()
         self.engine.start()
 
     def toggle_initiative(self):
@@ -482,7 +533,11 @@ class RealtimeWindow:
                   'agent_service/voice_devices.py','agent_service/voice_time.py',
                   'agent_service/voice_initiative.py','agent_service/voice_initiative_policy.py']
         files += ['agent_service/voice_capabilities.py','agent_service/voice_search.py','agent_service/voice_fetch.py']
-        files += ['agent_service/voice_memory_policy.py','agent_service/voice_memory_panel.py','agent_service/voice_diagnostics.py']
+        files += ['agent_service/voice_workbuddy.py','agent_service/workbuddy_bridge.py',
+            'agent_service/workbuddy_desktop.py','agent_service/workbuddy_desktop_native.py',
+            'agent_service/windows_input.py','agent_service/windows_pointer.py']
+        files += ['agent_service/voice_memory_policy.py','agent_service/voice_memory_panel.py','agent_service/voice_diagnostics.py',
+            'agent_service/voice_device_switch.py','agent_service/voice_device_watch.py']
         files += ['agent_service/voice_avatar.py','assets/voice_avatar/manifest.json',
             'assets/voice_avatar/dragon-portrait.png','assets/voice_avatar/dragon-chibi-atlas.png']
         files += ['agent_service/voice_startup.py','agent_service/voice_startup_audio.py']
@@ -493,7 +548,10 @@ class RealtimeWindow:
             result['user_persona'] = sha256(override.read_bytes()).hexdigest()
         return result
 
-    def stop(self):
+    def stop(self,device_switch=False):
+        if not device_switch:
+            self.auto_wake_started=True
+            if hasattr(self,'device_switch'):self.device_switch.cancel_resume()
         if self.startup is not None:self.startup.silence()
         self.start_button.configure(state='disabled')
         self.stop_button.configure(state='disabled')
@@ -509,6 +567,7 @@ class RealtimeWindow:
 
     def close(self):
         self.closing = True
+        if hasattr(self,'device_switch'):self.device_switch.close()
         if self.memory_manager is not None:self.memory_manager.close()
         if self.startup is not None:self.startup.close()
         if self.avatar is not None:self.avatar.close()
@@ -563,6 +622,9 @@ class RealtimeWindow:
                     +('本轮被打断。' if row.get('interrupted') else '本轮：'+row['state'])+'\n\n')
                 if row.get('error_code')=='voice_initiative_feedback_rejected':
                     self.log.insert('end','这次主动安排未通过校验，没有生效；未播报承诺，也不会自动重试。你可以重新说明安排。\n\n')
+                task_result=row.get('workbuddy_result') or row.get('workbuddy') or {}
+                if task_result.get('state')=='completed':
+                    self.log.insert('end','WorkBuddy 成果已核验收回：'+task_result['directory']+'\n\n')
                 for source in row.get('sources',[]):
                     tag=f'source_{self.finished_turns}_{source["id"]}'
                     self.log.insert('end',f'[{source["id"]}] {source["title"]}\n')
@@ -590,6 +652,12 @@ class RealtimeWindow:
                     'thinking_after_search':'正在依据搜索结果回答……',
                     'selecting_webpages':'正在选择要读的网页……','reading_webpage':'正在读取网页正文……',
                     'thinking_after_read':'正在依据网页正文回答……',
+                    'preparing_workbuddy':'正在准备 WorkBuddy 任务……',
+                    'authorizing_workbuddy':'正在核对本轮语音策略……',
+                    'delegating_workbuddy':'正在自动投递到 WorkBuddy，请暂勿操作鼠标键盘……',
+                    'waiting_workbuddy':'WorkBuddy 正在处理，完成后会收回成果并告诉你……',
+                    'reading_workbuddy_result':'正在核验 WorkBuddy 成果……',
+                    'summarizing_workbuddy':'成果已收回，正在准备语音说明……',
                     'synthesizing': ('贾维斯正在说话，你可以开口打断。' if presentation=='speaking'
                         else '正在准备语音，你仍可以开口。')}
                 self.status.set(labels.get(stage, '正在聆听，可以直接说话。'))
@@ -626,6 +694,7 @@ class RealtimeWindow:
             self.start_button.configure(state='disabled' if self.startup and
                 (self.startup.busy or self.startup.window is not None) else 'normal')
             if (self.wake_enabled and not self.auto_wake_started and self.startup is not None
+                    and not (hasattr(self,'device_switch') and self.device_switch.busy)
                     and self.startup.phase=='done' and not self.startup.busy):
                 self.auto_wake_started=True;self.start(auto=True)
         if self.closing and self.memory_manager is None and not (self.startup and self.startup.busy) and (self.engine and self.engine.done.is_set()
@@ -633,4 +702,10 @@ class RealtimeWindow:
             self.save()
             self.root.destroy()
             return
+        if hasattr(self,'device_switch'):self.device_switch.tick()
+        if hasattr(self,'device_status'):
+            switching=self.device_switch
+            self.device_status.set('自动设备检测暂不可用，请检查依赖或查看诊断。' if switching.error and switching.phase=='idle' else
+                '等待设备接入…' if switching.phase=='waiting_device' else '正在自动重连设备…' if switching.busy else
+                '跟随系统默认设备；停止对话后不会因拔插自动开麦。' if switching.enabled else '当前固定设备，关闭自动切换。')
         self.root.after(100, self.poll)
