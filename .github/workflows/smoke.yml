@@ -34,11 +34,12 @@ jobs:
       # Dependencies actually required by validation/smoke.py's import chain
       # (verified 2026-08-01): websockets (tts/worker -> tts/volc),
       # numpy + sounddevice (audio/player, imported at soak_runner top).
-      # protocols_ is vendored in-repo (tts/protocols_.py, fix 008c289).
+      # Legacy provider codec stays external and is not loaded by deterministic smoke.
+      # filelock is required when the voice clock fixture imports its local ledger.
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install websockets numpy sounddevice requests beautifulsoup4 Pillow pytest
+          pip install websockets numpy sounddevice requests beautifulsoup4 Pillow pytest filelock==3.29.1
 
       - name: Focused offline source checks
         run: python -m pytest tests/test_model_budget.py tests/test_dsh_native_input.py tests/test_voice_avatar.py tests/test_voice_time.py tests/test_public_voice_bundle.py -q --tb=short
