@@ -371,7 +371,48 @@ def _observe(window, check, target_selector=None, *, file_goal=False, winapp_fin
             except Exception:
                 check()
                 control['bounds'] = None
+    if kind == 'explorer':
+        observation['explorer_content'] = _explorer_content(observation, wrappers)
     return observation, wrappers
+
+
+def _explorer_content(observation, wrappers):
+    """Describe only file names actually read from this live UIA ItemsView.
+
+    A bounded visible tree cannot establish directory emptiness or absence.
+    In particular, a minimized Explorer commonly exposes just its title bar.
+    """
+    result = {'status': 'file_list_unavailable', 'scope': 'visible_items_only',
+              'items': [], 'absence_proves_empty': False}
+    controls = observation['controls']
+    roots = [c for c in controls if c['type'] == 'Window' and not c.get('ancestors')]
+    if len(roots) == 1 and not roots[0]['visible']:
+        result['status'] = 'needs_window_visible'
+        return result
+    if observation.get('truncated'):
+        result['status'] = 'incomplete'
+        return result
+    views = []
+    for control in controls:
+        if control['type'] != 'List' or not control['visible']:
+            continue
+        wrapper = wrappers.get(control['id'])
+        info = getattr(wrapper, 'element_info', None)
+        if getattr(info, 'class_name', None) == 'UIItemsView':
+            views.append(control)
+    if len(views) != 1:
+        return result
+    view = views[0]
+    parent = {key: view[key] for key in ('type', 'name', 'automation_id')}
+    # Ancestors are semantic selectors. Require uniqueness before using one
+    # to associate a row with this actual ItemsView rather than navigation.
+    if sum(all(c.get(key) == value for key, value in parent.items()) for c in controls) != 1:
+        return result
+    result['items'] = [{'control_id': c['id'], 'name': c['name']}
+                       for c in controls if c['type'] in {'ListItem', 'DataItem'}
+                       and c['visible'] and parent in c.get('ancestors', [])]
+    result['status'] = 'visible_items_observed' if result['items'] else 'no_visible_items'
+    return result
 
 
 def _find_field(control, observation):
@@ -544,7 +585,10 @@ def _perform(request, root, check, epoch):
             return {'ok': True, 'exists': exists}
         if request['op'] == 'visual_document_identity':
             from .windows_visual_binding import capture
-            return {'ok': True, 'document': capture(request['window'], check)}
+            if 'allow_find' in request and request['allow_find'] is not True:
+                raise ComputerError('windows_request_invalid')
+            return {'ok': True, 'document': capture(request['window'], check,
+                allow_find=request.get('allow_find', False))}
         if request['op'] == 'visual_snapshot':
             from .windows_visual_discovery import capture_snapshot
             return {'ok': True, 'snapshot': capture_snapshot(request['window'], check)}
@@ -626,6 +670,13 @@ def _perform(request, root, check, epoch):
         action, value = request['action'], request['value']
         if not allowed(before, control, action, value):
             raise ComputerError('windows_action_denied')
+        check()
+        uia._recheck(request['window'])
+        # Foreground equality does not prove that a minimized window can
+        # receive input. Do not send the target command or silently restore it.
+        if win32gui.IsIconic(request['window']['hwnd']):
+            raise ComputerError('windows_window_minimized')
+        check()
         from .windows_mcp import PROVIDER_BINDING as MCP_PROVIDER_BINDING
         using_mcp = request.get('provider') == MCP_PROVIDER_BINDING
         if using_mcp and not WindowsMcpBackend.allowed(before, control, action, value):
@@ -656,6 +707,9 @@ def _perform(request, root, check, epoch):
                 raise ComputerError('control_readonly')
         def recheck_target():
             check()
+            if 'mixed_document' in request:
+                from .mixed_wps_documents import native_preflight
+                native_preflight(request['mixed_document'], request['window'], check)
             if action == 'select_content_match':
                 from .windows_content_find import preflight
                 preflight(request['window'], value, before['content_match'], check)
@@ -753,7 +807,7 @@ def _perform(request, root, check, epoch):
                 winapp_hwnd = effective.get('owner_hwnd', before['window']['hwnd'])
                 if winapp_hwnd != before['window']['hwnd'] and winapp_hwnd not in {d['hwnd'] for d in before['dialogs']}:
                     raise ComputerError('winapp_target_unsupported')
-                winapp_reader = WinAppReader(root / 'winapp', timeout=5)
+                winapp_reader = WinAppReader(root / 'winapp', timeout=12)
                 winapp_element = winapp_reader.bind(winapp_hwnd, effective, wrappers[effective['id']], action=action)
                 recheck_target()
                 check()
@@ -769,6 +823,12 @@ def _perform(request, root, check, epoch):
         check()
         if using_mcp and win32gui.GetForegroundWindow() != mcp_hwnd:
             raise mcp_foreground_error('user_takeover')
+        if using_mcp:
+            # Preparation must not spend the bounded window needed for the
+            # physical action and independent native postcondition readback.
+            begin_effect = getattr(check, 'begin_effect', None)
+            if begin_effect is not None:
+                begin_effect()
         intent_record = {'request_sha': digest(request), 'at': time.time()}
         if provider_route is not None:
             intent_record['route'] = provider_route
@@ -970,6 +1030,11 @@ class WindowsBackend:
         self.document_tokens.clear()
 
     def _call(self, request, *, stop=lambda: False, root=None):
+        if request.get('op') == 'act':
+            from .mixed_wps_documents import request_document
+            document = request_document(request.get('window'))
+            if document is not None:
+                request = dict(request, mixed_document=document)
         from run_jarvis_desktop import desktop_python
         from .computer_host import grant_foreground
         from .process import WindowsJob
@@ -1015,7 +1080,8 @@ class WindowsBackend:
                             'foreground': _foreground_context()}
             process.stdin.write(b'1')
             process.stdin.flush()
-            end = time.monotonic() + run_seconds
+            from .windows_mcp import supervisor_seconds
+            end = time.monotonic() + supervisor_seconds(request, run_seconds)
             while process.poll() is None and time.monotonic() < end and not stop():
                 time.sleep(.05)
             if process.poll() is None:
@@ -1059,9 +1125,12 @@ class WindowsBackend:
             raise ComputerError('windows_visual_rebind_presence_invalid')
         return result['exists']
 
-    def visual_document_identity(self, window, *, stop=lambda: False):
+    def visual_document_identity(self, window, *, stop=lambda: False, allow_find=False):
         root = safe_root(self.parent / ('observe-' + uuid.uuid4().hex))
-        result = self._call({'op': 'visual_document_identity', 'window': window}, stop=stop, root=root)
+        request = {'op': 'visual_document_identity', 'window': window}
+        if allow_find:
+            request['allow_find'] = True
+        result = self._call(request, stop=stop, root=root)
         if not result['ok']:
             raise ComputerError(result['code'])
         from .windows_visual_binding import verify
@@ -1070,7 +1139,10 @@ class WindowsBackend:
         document['native_proof'] = {'root': str(root),
             'request_sha256': sha256((root / 'native-request.json').read_bytes()).hexdigest(),
             'outcome_sha256': sha256((root / 'native-outcome.json').read_bytes()).hexdigest()}
-        return verify(document, window=window)
+        return verify(document, window=window, allow_find=allow_find)
+
+    def mixed_document_identity(self, window, *, stop=lambda: False):
+        return self.visual_document_identity(window, stop=stop, allow_find=True)
 
     def vision_frame(self, window, *, stop=lambda: False):
         result = self._call({'op': 'vision_frame', 'window': window}, stop=stop)
@@ -1360,14 +1432,21 @@ class AutoWindowsBackend(WindowsBackend):
     from .windows_auto import PROVIDER_BINDING as provider_binding
     allow_visual_options = False
     allow_office_options = True
+    allow_information_options = True
 
     def __init__(self, parent=BASE, *, seconds=30):
         super().__init__(parent, seconds=seconds)
         self.auto_pending = {}
+        self.information_pending = {}
 
     def end_run(self):
         super().end_run()
         self.auto_pending.clear()
+        self.information_pending.clear()
+
+    def information_options(self, window, *, stop=lambda: False):
+        from .office_information import information_options
+        return information_options(self, window, stop=stop)
 
     @staticmethod
     def allowed(observation, control, action, value):
@@ -1399,6 +1478,9 @@ class AutoWindowsBackend(WindowsBackend):
         return result['observation']
 
     def observe_condition(self, condition, *, stop=lambda: False):
+        from .office_information import is_goal as information_goal, observe_condition
+        if information_goal(condition['selector']):
+            return observe_condition(self, condition, stop=stop)
         from .windows_winapp_office import is_goal, decode
         from .windows_winapp import OFFICE_PROVIDER_BINDING
         if not is_goal(condition['selector']):
@@ -1414,12 +1496,19 @@ class AutoWindowsBackend(WindowsBackend):
         return result['observation']
 
     def candidates(self, observation, condition):
+        from .office_information import is_goal as information_goal, candidates
+        if information_goal(condition['selector']):
+            self.information_pending[condition['window']['hwnd']] = (deepcopy(observation), deepcopy(condition))
+            return candidates(observation, condition)
         from .windows_auto import options
         result = options(observation, condition)
         self.auto_pending[condition['window']['hwnd']] = (deepcopy(observation), deepcopy(condition))
         return result
 
     def act(self, window, control, action, value, before_sha, operation_root, *, stop=lambda: False):
+        if action == 'office_information':
+            from .office_information import act
+            return act(self, window, control, action, value, before_sha, operation_root, stop=stop)
         from .windows_auto import route, options, verify_request
         pending = self.auto_pending.pop(window['hwnd'], None)
         if pending is None:
@@ -1460,6 +1549,10 @@ def worker(root, seconds):
         return 2
     request = read_record(root / 'native-request.json')
     deadline = time.monotonic() + seconds
+    from .windows_mcp import ActionBudget, is_action_request
+    mcp_budget = ActionBudget(root, seconds) if is_action_request(request) else None
+    def active_deadline():
+        return mcp_budget.deadline if mcp_budget is not None else deadline
     cancelled = threading.Event()
     finished = threading.Event()
     epoch = [request.get('input_epoch')]
@@ -1469,17 +1562,19 @@ def worker(root, seconds):
             cancelled.set()
     def watchdog():
         while not finished.wait(.1):
-            if cancelled.is_set() or time.monotonic() > deadline + 1:
+            if cancelled.is_set() or time.monotonic() > active_deadline() + 1:
                 os._exit(3)
     threading.Thread(target=parent_watch, daemon=True).start()
     threading.Thread(target=watchdog, daemon=True).start()
     def check():
-        if cancelled.is_set() or (root / 'cancel.flag').exists() or time.monotonic() >= deadline:
+        if cancelled.is_set() or (root / 'cancel.flag').exists() or time.monotonic() >= active_deadline():
             raise ComputerError('windows_cancelled_or_timeout')
         if epoch[0] is not None:
             import win32api
             if win32api.GetLastInputInfo() != epoch[0]:
                 raise ComputerError('user_takeover')
+    if mcp_budget is not None:
+        check.begin_effect = mcp_budget.begin_effect
     try:
         check()
         result = _perform(request, root, check, epoch)

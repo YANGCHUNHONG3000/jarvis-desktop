@@ -45,6 +45,9 @@ class Dialog:
 def view(root, state='ready', *, kind='office_edit', resumable=False):
     return {'root': str(root), 'state': state, 'plan_sha256': 's'*64,
         'current_index': 0, 'steps': [], 'records': [], 'remaining_steps': 2,
+        'current_step': {'kind': kind, 'instruction': 'current step',
+                         'source_ids': ['s1'] if kind == 'office_edit' else [],
+                         'window_ids': ['w1'] if kind == 'windows' else []},
         'current': {'kind': kind, 'plan_sha256': 'p'*64, 'plan': {'exact': 'child'},
                     'summary': {'resumable': resumable}}}
 
@@ -212,7 +215,7 @@ def test_exact_current_token_and_existing_root_reach_executor(panel, monkeypatch
     panel.task_root = 'existing-root'
     panel.view = view(panel.task_root, 'preview')
     calls = []
-    monkeypatch.setattr(module.core, 'execute', lambda root, sha, stop:
+    monkeypatch.setattr(module.core, 'execute', lambda root, sha, stop, **kwargs:
                         calls.append((root, sha, stop())) or view(root, 'ready'))
     assert panel.execute()
     finish(panel)
@@ -232,20 +235,73 @@ def test_office_resume_does_not_construct_model_or_replace_task(panel, monkeypat
     assert calls == ['same-task'] and panel.task_root == 'same-task'
 
 
+def test_pause_setting_is_captured_before_worker(panel, monkeypatch):
+    panel.task_root = 'same-task'
+    panel.view = view('same-task', 'preview')
+    requested = [True]
+    def get():
+        assert not panel._test['worker'][0]
+        return requested[0]
+    panel.pause_each = SimpleNamespace(get=get)
+    calls = []
+    monkeypatch.setattr(module.core, 'execute', lambda root, sha, stop, **kwargs:
+                        calls.append(kwargs['pause_after_step']) or view(root, 'paused'))
+    assert panel.execute()
+    requested[0] = False
+    finish(panel)
+    assert calls == [True]
+
+
 @pytest.mark.parametrize('state,kind,resumable,enabled', [
     ('review', 'office_edit', False, 'approve'), ('ready', 'office_edit', False, 'prepare'),
     ('preview', 'office_edit', False, 'execute'), ('child_verified', 'windows', False, 'execute'),
     ('paused', 'windows', True, 'execute'), ('paused', 'office_edit', True, 'resume'),
     ('complete', 'office_edit', False, 'deliver'),
+    ('clarification', 'office_edit', False, 'revise'),
 ])
 def test_action_gate_exposes_only_current_authorized_operation(state, kind, resumable, enabled):
     available = module.actions(view('root', state, kind=kind, resumable=resumable))
-    assert [key for key, value in available.items() if value] == [enabled]
+    assert {key for key, value in available.items() if value} == ({'answer', 'revise'} if state == 'clarification' else {enabled})
 
 
 @pytest.mark.parametrize('state', ['unknown', 'planning_pending', 'split_pending', None])
 def test_uncertain_states_have_no_execute_or_paid_replan_button(state):
     assert not any(module.actions(view('root', state)).values())
+
+
+def test_revision_reuses_root_and_captures_scope_without_model_or_execution(panel, monkeypatch):
+    panel.task_root = 'original-root'
+    panel.view = view('original-root', 'clarification')
+    calls = []
+    selected = ['s2']
+    monkeypatch.setattr(module.core, 'revise', lambda root, instruction, sources:
+                        calls.append((root, instruction, sources)) or view(root, 'ready'), raising=False)
+    monkeypatch.setattr(module.core, 'execute', lambda *a, **k: pytest.fail('must not execute'))
+    assert panel.revise('只改预算 C3', selected)
+    selected.append('s1')
+    finish(panel)
+    assert calls == [('original-root', '只改预算 C3', ['s2'])]
+    assert panel.task_root == 'original-root' and panel.view['state'] == 'ready'
+
+
+@pytest.mark.parametrize('state', ['planning_pending', 'unknown', 'preview', 'complete'])
+def test_revision_refuses_other_states(panel, monkeypatch, state):
+    panel.view = view('original-root', state)
+    monkeypatch.setattr(module.core, 'revise', lambda *a: pytest.fail('no revision'), raising=False)
+    assert not panel.revise('new', ['s1'])
+
+
+def test_second_revision_uses_narrowed_scope_and_latest_instruction():
+    original = {'instruction': '改 Word 和 Excel 后交接', 'source_ids': ['s1', 's2']}
+    effective = {'instruction': '只改 Excel B2', 'source_ids': ['s2']}
+    current = {'steps': [original], 'current_index': 0, 'current_step': effective,
+               'clarification': {'step': effective}}
+    selected = module.revision_step(current)
+    assert selected == effective and selected != original
+    selected['source_ids'].append('s1')
+    assert effective['source_ids'] == ['s2']
+    current.pop('current_step')
+    assert module.revision_step(current) == effective
 
 
 def test_delivery_payload_clears_only_unchanged_submission_and_copies_records():
@@ -365,6 +421,42 @@ def test_new_uses_existing_windows_backend_inventory_only_when_no_selection(pane
     assert calls == [False, inventory] and panel.view['state'] == 'review'
 
 
+@pytest.mark.parametrize('count,message', [(0, '未发现'), (9, '超过 8 个')])
+def test_new_requires_window_selection_for_empty_or_oversize_inventory(panel, monkeypatch, count, message):
+    from agent_service import model, windows_access
+    inventory = [{'hwnd': index} for index in range(count)]
+    class Backend:
+        def list_windows(self, *, stop):
+            return inventory
+    monkeypatch.setattr(windows_access, 'AutoWindowsBackend', Backend)
+    monkeypatch.setattr(module.core, 'create', lambda *a, **k: pytest.fail('must not create task'))
+    monkeypatch.setattr(module.core, 'split', lambda *a, **k: pytest.fail('must not split'))
+    monkeypatch.setattr(model, 'CloudClient', lambda **k: pytest.fail('must not construct model client'))
+    assert panel.new()
+    finish(panel)
+    text = panel.label.values[-1]
+    assert message in text and 'Windows 目标' in text and '选取并观察' in text
+    assert '尚未创建任务或调用模型' in text
+    assert panel.task_root is None and panel.view is None
+    assert not panel.running and panel._test['calls']['busy'] == [True, False]
+    assert inventory == [{'hwnd': index} for index in range(count)]
+
+
+def test_new_keeps_all_eight_discovered_windows_without_truncation(panel, monkeypatch):
+    from agent_service import model, windows_access
+    inventory = [{'hwnd': index} for index in range(8)]
+    captured = []
+    monkeypatch.setattr(windows_access, 'AutoWindowsBackend', lambda: SimpleNamespace(
+        list_windows=lambda **kwargs: deepcopy(inventory)))
+    monkeypatch.setattr(model, 'CloudClient', lambda **kwargs: object())
+    monkeypatch.setattr(module.core, 'create', lambda instruction, records, windows, **kwargs:
+                        captured.append(deepcopy(windows)) or panel._test['tmp'])
+    monkeypatch.setattr(module.core, 'split', lambda root, client, stop: view(root, 'review'))
+    assert panel.new()
+    finish(panel)
+    assert captured == [inventory] and panel.view['state'] == 'review'
+
+
 @pytest.mark.parametrize('missing', ['instruction', 'records', 'unavailable'])
 def test_new_requires_explicit_instruction_and_verified_source_context(panel, missing):
     panel._test['context'][missing] = True if missing == 'unavailable' else [] if missing == 'records' else ''
@@ -460,11 +552,12 @@ def test_main_close_defers_destruction_until_mixed_worker_finishes(main_function
     calls, scheduled = [], []
     environment = {'active': {'kind': 'mixed_task'},
         'mail_navigation_panel': SimpleNamespace(invalidate=lambda: calls.append('invalidate')),
+        'office_actions': SimpleNamespace(close=lambda: calls.append('office-close'), running=False),
         'mixed_panel': SimpleNamespace(close=lambda: calls.append('mixed-close')),
         'root': SimpleNamespace(after=lambda delay, callback: scheduled.append((delay, callback)))}
     close = compile_closure(main_functions, 'close', environment)
     close()
-    assert calls == ['invalidate', 'mixed-close'] and scheduled == [(200, close)]
+    assert calls == ['invalidate', 'mixed-close', 'office-close'] and scheduled == [(200, close)]
 def test_human_preview_keeps_exact_office_range_and_values():
     from agent_service.mixed_tasks_panel import preview_lines
     lines = preview_lines({'kind': 'office_edit', 'source_ids': ['s1', 's2'],
@@ -475,6 +568,28 @@ def test_human_preview_keeps_exact_office_range_and_values():
             {'sheet': '预算', 'cell': 'B2', 'before': 28, 'after': 30}]}}]}}})
     assert '  正文段落 2：old → new' in lines
     assert '  预算!B2：28 → 30' in lines
+
+
+@pytest.mark.parametrize('completed', ['e1', 'e2'])
+def test_recovery_preview_distinguishes_completed_from_remaining_edits(completed):
+    from agent_service.mixed_tasks_panel import preview_lines
+    remaining = 'e2' if completed == 'e1' else 'e1'
+    current = {'kind': 'office_edit', 'source_ids': ['s1', 's2'],
+        'input_records': [{'path': 'word.docx'}, {'path': 'excel.xlsx'}], 'plan': {
+        'recovery': {'completed_edits': [completed], 'remaining_edits': [remaining]},
+        'goal': {'edits': [
+            {'id': 'e1', 'spec': {'kind': 'document', 'changes': [
+                {'paragraph_index': 1, 'before': 'old', 'after': 'new'}]}},
+            {'id': 'e2', 'spec': {'kind': 'spreadsheet', 'changes': [
+                {'sheet': '预算', 'cell': 'B2', 'before': 28, 'after': 30}]}}]}}}
+    lines = preview_lines(current)
+    word, excel = lines[1:3], lines[3:5]
+    finished, pending = (word, excel) if completed == 'e1' else (excel, word)
+    assert 'word.docx' in word[0] and '正文段落 2' in word[1]
+    assert 'excel.xlsx' in excel[0] and '预算!B2' in excel[1]
+    assert all('已核验，不重做' in line for line in finished)
+    assert not any('→' in line or '待执行' in line for line in finished)
+    assert '待执行' in pending[0] and '→' in pending[1]
 
 
 def test_human_preview_maps_sparse_reverse_edit_id_to_logical_source():

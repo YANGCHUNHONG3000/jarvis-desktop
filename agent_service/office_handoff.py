@@ -8,9 +8,13 @@ from .computer_goal_adapters import TASK_BASE
 from .office_scope import MAX_EDIT_FILES
 
 
-def select_outputs(records, *, base=TASK_BASE):
+def select_outputs(records, *, base=TASK_BASE, action_batch=None, action_registry=None):
     if type(records) not in (list, tuple) or not 1 <= len(records) <= MAX_EDIT_FILES:
         raise ComputerError('office_handoff_requires_one_to_four_outputs')
+    if action_batch is not None:
+        from .office_action_source import register
+        refs = register(action_batch, expected_records=records, **({'registry': action_registry} if action_registry is not None else {}))
+        return refs
     refs, seen = [], set()
     for item in records:
         if type(item) is not dict or set(item) != {'path', 'sha256'}:
@@ -28,12 +32,18 @@ def select_outputs(records, *, base=TASK_BASE):
 def verify_references(files, refs, *, base=TASK_BASE):
     if type(refs) not in (list, tuple) or len(refs) != len(files):
         raise ComputerError('office_handoff_reference_mismatch')
-    records = []
+    if len({Path(path).resolve() for path in files}) != len(files):
+        raise ComputerError('office_handoff_path_invalid')
+    checked = []
     for path, ref in zip(files, refs):
         if type(ref) is not dict or ref.get('artifact') != str(Path(path).absolute()):
             raise ComputerError('office_handoff_reference_mismatch')
-        records.append({'path': ref['artifact'], 'sha256': ref.get('sha256')})
-    if select_outputs(records, base=base) != list(refs):
+        if ref.get('kind') == 'office_action':
+            from .office_action_source import verify_indexed_reference
+            checked.append(verify_indexed_reference(ref))
+        else:
+            checked.extend(select_outputs([{'path': ref['artifact'], 'sha256': ref.get('sha256')}], base=base))
+    if checked != list(refs):
         raise ComputerError('office_handoff_reference_changed')
 
 

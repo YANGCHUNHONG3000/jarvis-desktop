@@ -5,12 +5,14 @@ from hashlib import sha256
 from pathlib import Path
 import json
 import os
+import time
 import uuid
 
 from .computer import ComputerError, digest, safe_root, same_identity
 from .run_lifecycle import _lock, _unlock
 from . import windows_task as task, windows_intent as intent
 from . import windows_visual_proposal as visual
+from . import office_information as information
 
 BASE = Path(__file__).resolve().parents[1] / 'data' / 'windows_stages'
 MAX_STAGES = 6
@@ -129,7 +131,9 @@ def _semantic(condition):
     window = condition['window']
     identity = tuple(window[k] for k in ('hwnd', 'pid', 'created', 'image', 'class_name', 'profile'))
     selector, value = condition['selector'], condition['value']
-    if office.is_goal(selector):
+    if information.is_goal(selector):
+        target = information.semantic(condition)
+    elif office.is_goal(selector):
         item, source = office.decode(selector, value)
         role = item['source']['role']
         target = ('winapp_office', role, digest(source['dialog']),
@@ -214,7 +218,9 @@ def _records(root, config, stack, *, locked_current=None):
         if (scan['task_sha256'] != row['task_sha256'] or scan['goal']['instruction'] != row['stage_instruction']
                 or scan['task'].get('stage_binding') != {'root': str(root), 'number': index}
                 or scan['task'].get('provider_binding') != config.get('provider_binding')
-                or len(scan['goal']['conditions']) != 1
+                or (len(scan['goal']['conditions']) != 1 and not
+                    all(information.is_goal(c['selector'])
+                        for c in scan['goal']['conditions']))
                 or any(not any(same_identity(c['window'], w) for w in config['windows']) for c in scan['goal']['conditions'])):
             raise ComputerError('windows_stages_changed')
         _reject_repeated(records, scan['goal'])
@@ -255,6 +261,18 @@ def dispatch_guard(child, binding):
             or type(binding['root']) is not str or type(binding['number']) is not int):
         raise ComputerError('windows_stage_binding_invalid')
     root = safe_root(binding['root'])
+    session = root / 'session.json'
+    if session.is_file() and task._load(session)[0].get('schema') == 2:
+        from .dsh_direct import CONTRACT, dispatch_guard as direct_guard
+        if task._load(session)[0].get('contract') == CONTRACT:
+            with direct_guard(child, binding):
+                yield
+            return
+    if (root / 'manifest.json').is_file():
+        from .mixed_window_rebind import dispatch_guard as mixed_guard
+        with mixed_guard(child, binding):
+            yield
+        return
     with _own(root) as config, ExitStack() as stack:
         records = _records(root, config, stack, locked_current=child)
         if (not records or len(records) != binding['number'] or records[-1]['root'] != child
@@ -267,7 +285,12 @@ def _result(root, config, records):
     current = records[-1] if records else None
     remaining = current['row']['remaining_instruction'] if current else config['instruction']
     verified = current is not None and _settled(current)
+    delivered = [value for record in records for value in information.results(record['scan'], record['root'])]
+    information_required = any(information.is_goal(c['selector']) for r in records for c in r['scan']['goal']['conditions'])
+    complete = bool(verified and not remaining.strip() and information_required and delivered)
     return {'root': root, 'instruction': config['instruction'], 'remaining_instruction': remaining,
+        'information_results': delivered, 'required_information_verified': complete,
+        'task_completion': 'information_contract_verified' if complete else 'requires_acceptance',
         'visual_context': config.get('visual_context', False),
         'provider_binding': deepcopy(config.get('provider_binding')),
         'stage_number': len(records), 'task_root': current['root'] if current else None,
@@ -286,6 +309,68 @@ def load(root):
     root = safe_root(root)
     with _own(root) as config, ExitStack() as stack:
         return _result(root, config, _records(root, config, stack))
+
+
+def create_and_advance(instruction, windows, backend, client, *, parent=BASE,
+                       stop=lambda: False, visual_context=False, task_base=None,
+                       proposal_base=visual.BASE, on_created=lambda root: None):
+    """Observe once for a new session and its first proposal, without acting.
+
+    The handoff exists only on this call stack. It is consumed once per window;
+    later planning, capability discovery and execution retain their fresh reads.
+    on_created is a notification hook: publish the root without waiting for
+    user interaction or changing the selected application.
+    """
+    if type(windows) not in (list, tuple) or not 1 <= len(windows) <= 2:
+        raise ComputerError('windows_stages_input_invalid')
+    started = time.monotonic()
+    fresh = []
+    for window in windows:
+        if stop(): raise ComputerError('windows_intent_cancelled')
+        observed = backend.observe(deepcopy(window), stop=stop)
+        if not same_identity(observed.get('window', {}), window):
+            raise ComputerError('windows_stages_window_changed')
+        if observed.get('blocked_reason'):
+            raise ComputerError(observed['blocked_reason'])
+        if observed.get('truncated') is not False or type(observed.get('dialogs')) is not list:
+            raise ComputerError('windows_stages_observation_invalid')
+        fresh.append(task._observation(observed, window))
+    observation_seconds = time.monotonic() - started
+    if stop(): raise ComputerError('windows_intent_cancelled')
+    root = create(instruction, fresh, parent=parent,
+                  provider_binding=getattr(backend, 'provider_binding', None),
+                  visual_context=visual_context)
+    # Publish the recoverable root before a model call can fail or be cancelled.
+    on_created(root)
+    if stop(): raise ComputerError('windows_intent_cancelled')
+
+    class InitialPlanningObservation:
+        def __init__(self):
+            self.pending = deepcopy(fresh)
+            self.reused = 0
+        def __getattr__(self, name):
+            return getattr(backend, name)
+        def observe(self, window, *, stop):
+            if stop(): raise ComputerError('windows_intent_cancelled')
+            if self.pending and window == self.pending[0]['window']:
+                self.reused += 1
+                return self.pending.pop(0)
+            # An unexpected read must never consume another window's proof.
+            self.pending.clear()
+            return backend.observe(window, stop=stop)
+
+    planning = InitialPlanningObservation()
+    planning_started = time.monotonic()
+    try:
+        return advance(root, planning, client, stop=stop, task_base=task_base,
+                       proposal_base=proposal_base)
+    finally:
+        # Diagnostics only: no raw observation cache or execution authority.
+        task._save(root / 'initial-planning-timing.json', {'schema': 1,
+            'initial_observe_calls': len(fresh),
+            'initial_observe_seconds': observation_seconds,
+            'first_proposal_observations_reused': planning.reused,
+            'advance_seconds': time.monotonic() - planning_started})
 
 
 def advance(root, backend, client, *, stop=lambda: False, task_base=None, proposal_base=visual.BASE):

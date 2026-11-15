@@ -119,6 +119,7 @@ def native(monkeypatch, tmp_path):
     wrapper = SimpleNamespace()
     wrappers = {'target': wrapper}
     monkeypatch.setitem(sys.modules, 'win32gui', SimpleNamespace(
+        IsIconic=lambda hwnd: False,
         GetForegroundWindow=lambda: state.foreground,
         SetForegroundWindow=lambda hwnd: setattr(state, 'foreground', hwnd)))
     monkeypatch.setitem(sys.modules, 'pywinauto.uia_defines', SimpleNamespace(
@@ -180,6 +181,128 @@ def test_mcp_dispatch_has_intent_native_readback_and_finally_cleanup(native, tmp
     assert native.calls.count('dispatch') == 1 and epoch == [99]
     assert native.input_checks >= 3
     assert native.calls[-2:] == ['native-observe', 'reader-close']
+
+
+@pytest.mark.parametrize('observe_seconds', [7, 8])
+def test_mcp_long_preparation_keeps_native_readback_or_stops_before_intent(
+        native, tmp_path, monkeypatch, observe_seconds):
+    clock = {'now': 0.0}
+    monkeypatch.setattr(mcp.time, 'monotonic', lambda: clock['now'])
+    budget = mcp.ActionBudget(tmp_path, 30)
+    def check():
+        if clock['now'] >= budget.deadline:
+            raise ComputerError('windows_cancelled_or_timeout')
+    def begin_effect():
+        assert native.calls.count('native-observe') == 3
+        assert not (tmp_path / 'native-intent.json').exists()
+        budget.begin_effect()
+    check.begin_effect = begin_effect
+    observe = access._request_observation
+    def timed_observe(request, check):
+        result = observe(request, check)
+        clock['now'] += observe_seconds
+        check()
+        return result
+    bind = mcp.McpReader.bind
+    def timed_bind(self, *args, **kwargs):
+        result = bind(self, *args, **kwargs)
+        clock['now'] += 7
+        return result
+    monkeypatch.setattr(access, '_request_observation', timed_observe)
+    monkeypatch.setattr(mcp.McpReader, 'bind', timed_bind)
+    if observe_seconds == 7:
+        result = access._perform(native.request, tmp_path, check, [1])
+        assert result['state'] == 'verified' and clock['now'] == 35
+        assert budget.deadline == 52 and budget.absolute_deadline == 54
+        assert native.calls.count('dispatch') == 1
+        assert (tmp_path / 'mcp-phase-budget.json').is_file()
+    else:
+        with pytest.raises(ComputerError, match='cancelled_or_timeout'):
+            access._perform(native.request, tmp_path, check, [1])
+        assert native.calls.count('dispatch') == 0
+        assert not (tmp_path / 'native-intent.json').exists()
+        assert not (tmp_path / 'mcp-phase-budget.json').exists()
+
+
+@pytest.mark.parametrize('kind', ['mcp_act', 'mcp_observe', 'native_act', 'changed_provider'])
+@pytest.mark.parametrize('duration', [35, 55])
+def test_supervisor_waits_for_reserved_completion_only_for_exact_mcp_act(monkeypatch, tmp_path, kind, duration):
+    import json
+    import run_jarvis_desktop
+    from agent_service import computer_host, process as process_tools
+    clock = {'now': 0.0}
+    commands = []
+    root = tmp_path / 'operation'
+    class Process:
+        def __init__(self):
+            self.done = False
+            self.stdin = SimpleNamespace(write=lambda value: None, flush=lambda: None, close=lambda: None)
+        def poll(self):
+            if not self.done and clock['now'] >= duration:
+                self.done = True
+                (root / 'native-outcome.json').write_text(json.dumps({'ok': True}), encoding='utf-8')
+            return 0 if self.done else None
+        def wait(self, timeout):
+            if not self.done and timeout == .5:
+                raise access.subprocess.TimeoutExpired('fake', timeout)
+            return 0
+        def terminate(self): self.done = True
+        def kill(self): self.done = True
+    def launch(command, **kwargs):
+        commands.append(command)
+        (root / 'native-ready.json').write_text('{"pid":123}', encoding='utf-8')
+        return Process()
+    monkeypatch.setattr(access.subprocess, 'Popen', launch)
+    monkeypatch.setattr(access, '_owned_worker', lambda *args: 123)
+    monkeypatch.setattr(access, '_input_epoch', lambda: 71)
+    monkeypatch.setattr(process_tools, 'WindowsJob', lambda process: SimpleNamespace(close=lambda: None))
+    monkeypatch.setattr(run_jarvis_desktop, 'desktop_python', lambda: 'python-offline')
+    monkeypatch.setattr(computer_host, 'grant_foreground', lambda pid: True)
+    monkeypatch.setattr(access.time, 'monotonic', lambda: clock['now'])
+    monkeypatch.setattr(access.time, 'sleep', lambda delay: clock.update(now=clock['now'] + delay))
+    request = {'op': 'act', 'action': 'select', 'provider': mcp.PROVIDER_BINDING}
+    if kind == 'mcp_observe': request['op'] = 'observe'
+    elif kind == 'native_act': request.pop('provider')
+    elif kind == 'changed_provider': request['provider'] = {**mcp.PROVIDER_BINDING, 'version': 'changed'}
+    result = access.WindowsBackend(tmp_path, seconds=30)._call(request, root=root)
+    assert float(commands[0][commands[0].index('--seconds') + 1]) == 30
+    succeeded = kind == 'mcp_act' and duration == 35
+    assert result['ok'] is succeeded
+    assert (root / 'cancel.flag').exists() is not succeeded
+    if not succeeded:
+        limit = 54 if kind == 'mcp_act' else 30
+        assert limit <= clock['now'] <= limit + .06
+
+
+@pytest.mark.parametrize('finish_at', [40, 54])
+def test_worker_uses_preparation_then_bounded_completion_deadline(monkeypatch, tmp_path, finish_at):
+    import ctypes
+    import io
+    import json
+    clock = {'now': 0.0}
+    monkeypatch.setattr(access.time, 'monotonic', lambda: clock['now'])
+    monkeypatch.setattr(ctypes, 'windll', SimpleNamespace(user32=SimpleNamespace(PeekMessageW=lambda *args: None)), raising=False)
+    monkeypatch.setattr(access.sys, 'stdin', SimpleNamespace(buffer=io.BytesIO(b'1')))
+    monkeypatch.setattr(access.threading, 'Thread', lambda **kwargs: SimpleNamespace(start=lambda: None))
+    monkeypatch.setattr(access.os, '_exit', lambda code: (_ for _ in ()).throw(SystemExit(code)))
+    request = {'op': 'act', 'action': 'select', 'provider': mcp.PROVIDER_BINDING}
+    (tmp_path / 'native-request.json').write_text(json.dumps(request), encoding='utf-8')
+    def perform(request, root, check, epoch):
+        clock['now'] = 29
+        check()
+        check.begin_effect()
+        (root / 'native-intent.json').write_text('{}', encoding='utf-8')
+        clock['now'] = finish_at
+        check()
+        return {'ok': True, 'state': 'verified', 'effects': 'verified'}
+    monkeypatch.setattr(access, '_perform', perform)
+    with pytest.raises(SystemExit):
+        access.worker(tmp_path, 30)
+    result = json.loads((tmp_path / 'native-outcome.json').read_text())
+    assert result['ok'] is (finish_at == 40)
+    if finish_at == 54:
+        assert result['state'] == 'unknown' and result['effects'] == 'unknown'
+        assert result['code'] == 'windows_cancelled_or_timeout'
 
 
 def test_mcp_waits_for_asynchronous_foreground_once_before_binding(native, tmp_path, monkeypatch):

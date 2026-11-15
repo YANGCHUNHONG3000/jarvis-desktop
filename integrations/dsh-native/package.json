@@ -1,0 +1,8 @@
+{
+  "name": "@jarvis/dsh-native-boundary",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "plugin.mjs",
+  "exports": "./plugin.mjs"
+}

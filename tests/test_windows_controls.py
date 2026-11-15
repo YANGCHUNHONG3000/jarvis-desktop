@@ -21,6 +21,58 @@ def control(kind='CheckBox', **updates):
     return data
 
 
+def owned_find_checkbox():
+    dialog = {'hwnd': 900, 'title': '查找和替换', 'dialog_kind': 'find'}
+    c = control(name='区分大小写(H)', owner_hwnd=900, ancestors=[
+        {'type': 'Window', 'name': dialog['title'], 'automation_id': ''},
+        {'type': 'Group', 'name': '', 'automation_id': ''}])
+    return observation(application='wps', dialogs=[dialog]), c
+
+
+def test_owned_find_safe_option_allows_only_desired_state_toggle():
+    o, c = owned_find_checkbox()
+    assert controls.states(o, c) == ['checked']
+    assert controls.candidate(o, {'state': 'checked', 'value': True}, c)['value'] == '1'
+    assert not controls.allowed(o, c, 'invoke', '')
+    assert not controls.allowed(o, c, 'set_value', 'x')
+    with controls.find_option_policy(False):
+        assert controls.states(o, c) == []
+    assert controls.states(o, c) == ['checked']
+
+
+@pytest.mark.parametrize('mutation', ['owner', 'multiple', 'foreign_app', 'other_dialog', 'title',
+    'unlisted_checkbox', 'replace_button', 'dangerous_target_id', 'dangerous_ancestor',
+    'dangerous_window_id', 'duplicate_window', 'duplicate_window_nonempty', 'extra_ancestor',
+    'wrong_ancestor_type', 'indeterminate'])
+def test_find_title_exception_never_exempts_other_targets_or_ancestors(mutation):
+    o, c = owned_find_checkbox()
+    if mutation == 'owner': c['owner_hwnd'] = 901
+    elif mutation == 'multiple': o['dialogs'] *= 2
+    elif mutation == 'foreign_app': o['application'] = 'explorer'
+    elif mutation == 'other_dialog': o['dialogs'][0]['dialog_kind'] = 'open_file'
+    elif mutation == 'title': o['dialogs'][0]['title'] = 'Replace security settings'
+    elif mutation == 'unlisted_checkbox': c['name'] = '使用通配符(U)'
+    elif mutation == 'replace_button': c.update(type='Button', name='替换全部')
+    elif mutation == 'dangerous_target_id': c['automation_id'] = 'ReplaceAll'
+    elif mutation == 'dangerous_ancestor': c['ancestors'].append({'type': 'Group', 'name': '删除', 'automation_id': ''})
+    elif mutation == 'dangerous_window_id': c['ancestors'][0]['automation_id'] = 'RunCommand'
+    elif mutation == 'duplicate_window': c['ancestors'].append(deepcopy(c['ancestors'][0]))
+    elif mutation == 'duplicate_window_nonempty': c['ancestors'].append({**c['ancestors'][0], 'automation_id': 'other'})
+    elif mutation == 'extra_ancestor': c['ancestor'] = deepcopy(c['ancestors'][0])
+    elif mutation == 'wrong_ancestor_type': c['ancestors'][0]['type'] = 'Group'
+    elif mutation == 'indeterminate': c['checked'] = 2
+    assert not controls.allowed(o, c, 'toggle', '1')
+
+
+def test_find_legacy_policy_is_restored_after_failure():
+    o, c = owned_find_checkbox()
+    with pytest.raises(RuntimeError):
+        with controls.find_option_policy(False):
+            assert controls.states(o, c) == []
+            raise RuntimeError('planner failed')
+    assert controls.states(o, c) == ['checked']
+
+
 @pytest.mark.parametrize('application', ['explorer', 'wps'])
 @pytest.mark.parametrize('initial,target', [(0, True), (1, False)])
 def test_checkbox_candidate_is_desired_state(application, initial, target):

@@ -614,13 +614,18 @@ def observe(window, source, role, value, check):
             break
         except Exception as exc:
             code = getattr(exc, 'hresult', None)
-            if type(code) is not int or code != _ELEMENT_NOT_AVAILABLE:
+            unavailable = type(code) is int and code == _ELEMENT_NOT_AVAILABLE
+            search_scene = (role == 'search_text' and type(exc) is ComputerError
+                            and str(exc) == 'windows_explorer_view_scene_changed')
+            if not unavailable and not search_scene:
                 raise
             check()
             explorer._guard(window, check)
             if attempt == 2:
-                error = ComputerError('windows_explorer_view_element_unavailable')
-                error.content_diagnostic = {'hresult': code, 'read_attempts': 3}
+                error = ComputerError('windows_explorer_view_scene_changed' if search_scene
+                                      else 'windows_explorer_view_element_unavailable')
+                error.content_diagnostic = ({'code': str(exc), 'read_attempts': 3} if search_scene
+                                            else {'hresult': code, 'read_attempts': 3})
                 raise error from exc
     verified = current['control']['value'] == target if role == 'search_text' else binding['preview']['visible'] == target
     if role == 'preview_pane' and verified and target is False:

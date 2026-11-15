@@ -82,7 +82,8 @@ class OriginalBackend:
         return result
 
 
-def unknown(tmp_path, context, *, code='window_unavailable', missing=None, prefix=True, trailing=False, mutate=None):
+def unknown(tmp_path, context, *, code='window_unavailable', missing=None, prefix=True, trailing=False, mutate=None,
+            backend_factory=OriginalBackend):
     _, options, condition = context
     conditions = ([deepcopy(PREFIX)] if prefix else []) + [deepcopy(condition)]
     if trailing:
@@ -91,7 +92,7 @@ def unknown(tmp_path, context, *, code='window_unavailable', missing=None, prefi
     ref = proposal.save(goal, options, [], parent=tmp_path / 'proposals')
     root = task.create(tmp_path / 'tasks', goal, visual_proposal=ref)
     proposal.approve(root)
-    result = task.run(root, OriginalBackend(condition, code, missing, mutate))
+    result = task.run(root, backend_factory(condition, code, missing, mutate))
     assert result['state'] == 'unknown'
     return root
 
@@ -327,3 +328,156 @@ def test_observe_exception_creates_failure_only_receipt(tmp_path, context):
     result = recovery.run(root, backend, parent=tmp_path / 'rechecks')
     assert not result['ok'] and result['code'] == 'windows_open_dialog_input_busy'
     assert not recovery.load(result['root'])['ok']
+
+@pytest.fixture
+def search_context(tmp_path):
+    from test_windows_explorer_view_native import source as native_source
+    source = native_source.__wrapped__()
+    folder = tmp_path / 'native-search-source'; folder.mkdir()
+    write_new(folder / 'native-request.json', {'op': 'reviewed_snapshot', 'window': source['window'], 'kind': 'explorer_view'})
+    write_new(folder / 'native-outcome.json', {'ok': True, 'snapshot': source})
+    source['native_proof'] = {'root': str(folder), **{
+        key: sha256((folder / name).read_bytes()).hexdigest() for key, name in
+        [('request_sha256', 'native-request.json'), ('outcome_sha256', 'native-outcome.json')]}}
+    options = reviewed.candidates_for(source, parent=tmp_path / 'search-sources')
+    option = next(item for item in options if item['source']['role'] == 'search_text')
+    option['expected'] = ['recording']
+    condition = reviewed.condition(option)
+    return source, [option], condition
+
+
+def search_observation(condition, value='recording'):
+    data, source = reviewed.decode(condition['selector'], condition['value'])
+    current = deepcopy(next(item for item in source['controls'] if item['role'] == 'search_text'))
+    current['control']['value'] = value
+    verified = value == data['text']
+    control = {'id': digest({'selector': condition['selector'], 'source': data['source']})[:24],
+               **condition['selector'], 'visible': True, 'enabled': True,
+               'value': condition['value'] if verified else '', 'patterns': [reviewed.ACTION]}
+    binding = deepcopy(source['binding'])
+    binding['scene']['title'] = 'Search results' if verified else source['window']['title']
+    return {'window': deepcopy(condition['window']), 'application': 'explorer', 'controls': [control],
+        'dialogs': [], 'truncated': False, 'scope': 'reviewed_control',
+        'reviewed': {'selector': deepcopy(condition['selector']), 'value': condition['value'],
+            'verified': verified, 'facts': {'window': deepcopy(condition['window']), 'binding': binding,
+                'role': 'search_text', 'control': current['control'], 'parent': current['parent']}}}
+
+
+class SearchOriginal(OriginalBackend):
+    def observe_condition(self, condition, *, stop):
+        return search_observation(condition, '')
+
+
+class SearchReadOnly:
+    def __init__(self, condition):
+        self.value, self.calls = search_observation(condition), []
+    def observe_condition(self, condition, *, stop):
+        self.calls.append(deepcopy(condition))
+        return deepcopy(self.value)
+    def act(self, *args, **kwargs):
+        pytest.fail('independent search readback must not dispatch')
+
+
+def search_unknown(tmp_path, context, **kwargs):
+    return unknown(tmp_path, context, prefix=False, code='windows_explorer_view_scene_changed',
+                   backend_factory=SearchOriginal, **kwargs)
+
+
+def test_search_readback_proves_current_field_only_and_preserves_original_unknown(tmp_path, search_context):
+    root = search_unknown(tmp_path, search_context)
+    before = snapshot(root)
+    backend = SearchReadOnly(search_context[2])
+    result = recovery.run(root, backend, parent=tmp_path / 'search-rechecks', search_text=True)
+    assert result['ok'] and result['kind'] == recovery.SEARCH_KIND and result['actions'] == []
+    assert result['readback_scope'] == 'current_search_field_value_only'
+    assert result['original_requested_draft_state_verified'] is False
+    assert not result['resumable'] and not result['fresh_permission']
+    assert recovery.load(result['root'])['historical'] and len(backend.calls) == 1
+    assert snapshot(root) == before and task.inspect(root)['state'] == 'unknown'
+
+
+@pytest.mark.parametrize('field', ['value', 'verified', 'parent', 'runtime', 'tab', 'scene', 'window', 'items'])
+def test_search_readback_rejects_wrong_native_scope_even_with_verified_true(tmp_path, search_context, field):
+    root = search_unknown(tmp_path, search_context)
+    backend = SearchReadOnly(search_context[2])
+    facts = backend.value['reviewed']['facts']
+    if field == 'value': facts['control']['value'] = 'other'
+    elif field == 'verified': backend.value['reviewed']['verified'] = False
+    elif field == 'parent': facts['parent']['runtime_id'] = [42, 999]
+    elif field == 'runtime': facts['control']['runtime_id'] = [42, 999]
+    elif field == 'tab': facts['binding']['tab']['selected'] = False
+    elif field == 'scene': facts['binding']['scene']['rect'][0] += 1
+    elif field == 'window': facts['window']['pid'] += 1
+    else: facts['binding']['items']['native']['pid'] += 1
+    result = recovery.run(root, backend, parent=tmp_path / 'search-rechecks', search_text=True)
+    assert not result['ok'] and result['code'] == 'windows_control_recheck_observation_invalid'
+
+
+@pytest.mark.parametrize('binding', ['request_sha', 'source', 'role', 'native_result'])
+def test_search_unknown_requires_exact_original_native_binding(tmp_path, search_context, binding):
+    def mutate(records):
+        if binding == 'native_result': records['native-outcome.json']['code'] = 'other'
+        else: records['native-intent.json'][binding] = 'wrong'
+    root = search_unknown(tmp_path, search_context, mutate=mutate)
+    with pytest.raises(ComputerError, match='ineligible'):
+        recovery.inspect(root, search_text=True)
+
+
+def test_search_default_worker_proof_is_durable_zero_action_and_not_draft_completion(tmp_path, search_context, monkeypatch):
+    from agent_service import windows_access as access
+    condition = search_context[2]
+    calls = []
+    class Worker:
+        def __init__(self, parent): self.parent = parent
+        def observe_condition(self, requested, *, stop):
+            calls.append(deepcopy(requested))
+            folder = self.parent / 'observe-search'; folder.mkdir(parents=True)
+            observed = search_observation(requested)
+            write_new(folder / 'native-request.json', {'op': 'observe', 'window': requested['window'],
+                'selector': requested['selector'], 'document_token': requested['value']})
+            write_new(folder / 'native-outcome.json', {'ok': True, 'observation': observed})
+            write_new(folder / 'reviewed-observe.json', {'schema': 1, 'observation': observed})
+            return observed
+        def act(self, *args, **kwargs): pytest.fail('readback has no act route')
+    monkeypatch.setattr(access, 'WindowsBackend', Worker)
+    root = search_unknown(tmp_path, search_context)
+    before = snapshot(root)
+    result = recovery.run(root, parent=tmp_path / 'search-rechecks', search_text=True)
+    assert result['ok'] and result['native_required'] and len(calls) == 1
+    assert recovery.load(result['root'])['readback_scope'] == 'current_search_field_value_only'
+    assert snapshot(root) == before and not list(Path(result['root']).rglob('native-intent.json'))
+    with pytest.raises(ComputerError, match='production_proof_required'):
+        recovery.verified_window(result['root'])
+    assert recovery.latest(root, parent=tmp_path / 'search-rechecks', search_text=True)['root'] == result['root']
+
+@pytest.mark.parametrize('field', ['readback_scope', 'original_requested_draft_state_verified', 'kind'])
+def test_search_receipt_cannot_claim_draft_completion_or_cancel_kind(tmp_path, search_context, field):
+    root = search_unknown(tmp_path, search_context)
+    result = recovery.run(root, SearchReadOnly(search_context[2]), parent=tmp_path / 'search-rechecks', search_text=True)
+    folder = Path(result['root'])
+    receipt, _ = task._load(folder / 'receipt.json')
+    if field == 'readback_scope': receipt[field] = 'original_task_complete'
+    elif field == 'original_requested_draft_state_verified': receipt[field] = True
+    else: receipt[field] = recovery.KIND
+    (folder / 'receipt.json').unlink()
+    task._save(folder / 'receipt.json', receipt)
+    with pytest.raises(ComputerError, match='evidence_changed'):
+        recovery.load(folder)
+
+
+def test_search_recheck_rejects_other_unknown_cause_before_observing(tmp_path, search_context):
+    root = unknown(tmp_path, search_context, prefix=False, code='user_takeover', backend_factory=SearchOriginal)
+    backend = SearchReadOnly(search_context[2])
+    with pytest.raises(ComputerError, match='ineligible'):
+        recovery.run(root, backend, parent=tmp_path / 'search-rechecks', search_text=True)
+    assert not backend.calls
+
+@pytest.mark.parametrize('entry', ['inspect', 'run', 'latest'])
+def test_default_cancel_entry_rejects_search_without_reading_or_claiming_closed(tmp_path, search_context, entry):
+    root = search_unknown(tmp_path, search_context)
+    backend = SearchReadOnly(search_context[2])
+    with pytest.raises(ComputerError, match='ineligible'):
+        if entry == 'run': recovery.run(root, backend, parent=tmp_path / 'search-rechecks')
+        elif entry == 'latest': recovery.latest(root, parent=tmp_path / 'search-rechecks')
+        else: recovery.inspect(root)
+    assert not backend.calls and not (tmp_path / 'search-rechecks').exists()

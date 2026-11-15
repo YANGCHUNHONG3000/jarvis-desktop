@@ -77,7 +77,10 @@ def verify_request(request, root):
         from . import windows_winapp_office as office
         if any(module.is_goal(condition['selector']) for module in (files, lifecycle, content, office)):
             expected['document_token'] = condition['value']
-        actual = {k: v for k, v in request.items() if k != 'input_epoch'}
+        if 'mixed_document' in request:
+            from .windows_visual_binding import verify
+            verify(request['mixed_document'], window=request['window'], allow_find=True)
+        actual = {k: v for k, v in request.items() if k not in {'input_epoch', 'mixed_document'}}
         candidate = {'control_id': request['control']['id'] if request['control'] else None,
                      'action': request['action'], 'value': request['value']}
         if actual != expected or options(observation, condition) != [candidate]:
@@ -110,3 +113,9 @@ def _verify_result(operation, condition, candidate, before_sha, result):
             raise ComputerError('windows_auto_receipt_invalid')
         if read_record(operation / 'native-intent.json').get('request_sha') != digest(request):
             raise ComputerError('windows_auto_receipt_invalid')
+        # Expose only the post-action read already bound to the actual worker
+        # receipt. Legacy successful receipts without one retain fresh reads.
+        if 'observation' in native:
+            if type(native['observation']) is not dict:
+                raise ComputerError('windows_auto_receipt_invalid')
+            return deepcopy(native['observation'])

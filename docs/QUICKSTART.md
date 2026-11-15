@@ -72,7 +72,7 @@ python .\run_jarvis_office.py --help
 python .\run_jarvis_research.py --help
 ```
 
-The release contains these ten launchers: `run_jarvis_assistant.py`, `run_jarvis_computer.py`, `run_jarvis_desktop.py`, `run_jarvis_mail_export.py`, `run_jarvis_office.py`, `run_jarvis_research.py`, `run_jarvis_resume.py`, `run_jarvis_skill_resume.py`, `run_jarvis_skills.py`, and `run_jarvis_task.py`. Each entry point has its own supported inputs; inspect its help or source before use. Do not assume every launcher supports arbitrary apps or sites.
+The main desktop entry is run_jarvis_assistant.py. Native DSH and optional WorkBuddy integration have separate run_jarvis_native_dsh.py and run_jarvis_workbuddy.py launchers. Voice starts with 启动贾维斯语音.cmd or launch_jarvis_voice_cloud.py; follow VOICE_INSTALL.md. Inspect each launcher's help and source before use.
 
 ## Optional cloud model access
 
@@ -111,4 +111,4 @@ These are development-machine runtime contracts; a fresh-machine installation ha
 
 Run records and documents are stored locally under data directories. Review those outputs before sharing them. A workflow marked `unknown` means an external effect may have occurred without a verified receipt; do not manually trigger a replay unless you have independently established the actual state. Sign-in and CAPTCHA are always completed manually.
 
-The desktop service is separate from the voice runtime and does not require OpenClaw. Voice features and model weights are not included in this public desktop release.
+Desktop and voice entry points are both included and do not require OpenClaw. Their local permissions are separate; model weights are obtained during explicit setup and are not in Git. See VOICE_INSTALL.md.

@@ -123,6 +123,117 @@ def test_no_success_from_wrapper_without_worker_receipts(tmp_path, monkeypatch):
     auto.verify_result(root, condition, candidate, digest(observed), result)
 
 
+def after_run(tmp_path, monkeypatch, *, change=None, include_after=True, effects='verified',
+              final_change=False, null_after=False, stop_after_effect=False):
+    """Use the real auto policy and receipts, replacing only OS interaction."""
+    observed, condition, control = fixture()
+    observed['scope'] = 'visible_controls'
+    backend = access.AutoWindowsBackend(tmp_path / 'native')
+    reads = []
+    acts = []
+    halted = [False]
+    monkeypatch.setattr(backend, 'begin_run', lambda: None)
+
+    def observe_condition(given, *, stop):
+        reads.append(deepcopy(given))
+        if final_change and len(reads) == 3:
+            control['selected'] = False
+        return deepcopy(observed)
+
+    def worker(request, *, root, stop):
+        acts.append(deepcopy(request))
+        auto.verify_request(request, root)
+        control['selected'] = True
+        after = deepcopy(observed)
+        if change:
+            change(after)
+        result = dict(ok=effects != 'unknown', state='unknown' if effects == 'unknown' else 'verified',
+                      effects=effects)
+        if include_after:
+            result['observation'] = None if null_after else after
+        write_new(root / 'native-request.json', request)
+        write_new(root / 'native-intent.json', {'request_sha': digest(request)})
+        write_new(root / 'native-outcome.json', result)
+        halted[0] = stop_after_effect
+        return result
+
+    monkeypatch.setattr(backend, 'observe_condition', observe_condition)
+    monkeypatch.setattr(backend, '_call', worker)
+    root = task.create(tmp_path / 'tasks', goal(condition), provider_binding=auto.PROVIDER_BINDING)
+    result = task.run(root, backend, stop=lambda: halted[0])
+    outcome = task._load(root / 'attempts' / '0001' / 'outcome.json')[0]
+    return root, backend, result, outcome, reads, acts
+
+
+def test_proven_after_is_consumed_once_and_final_observation_is_fresh(tmp_path, monkeypatch):
+    root, backend, result, outcome, reads, acts = after_run(tmp_path, monkeypatch)
+    assert result['ok'] and len(reads) == 3 and len(acts) == 1
+    assert outcome['backend_calls']['observe']['calls'] == 3
+    assert outcome['postcondition_reuse']['reuses'] == 1
+    assert outcome['postcondition_reuse']['validation_seconds'] >= 0
+    before = len(reads), len(acts)
+    assert task.run(root, backend)['ok']
+    # Another run freshly rechecks retained/final state; it cannot reuse the
+    # prior run's snapshot or repeat its action.
+    assert (len(reads), len(acts)) == (before[0] + 2, before[1])
+    second = task._load(root / 'attempts' / '0002' / 'outcome.json')[0]
+    assert second['postcondition_reuse']['reuses'] == 0
+
+
+def test_final_fresh_read_detects_mutation_after_reused_completion(tmp_path, monkeypatch):
+    _, _, result, outcome, reads, acts = after_run(tmp_path, monkeypatch, final_change=True)
+    assert result['state'] == 'failed' and result['code'] == 'windows_final_state_changed'
+    assert len(reads) == 3 and len(acts) == 1
+    assert outcome['postcondition_reuse']['reuses'] == 1
+
+
+@pytest.mark.parametrize('effects', ['verified', 'observed'])
+def test_legacy_missing_after_or_observed_effect_uses_fresh_read(tmp_path, monkeypatch, effects):
+    _, _, result, outcome, reads, acts = after_run(
+        tmp_path, monkeypatch, include_after=effects != 'verified', effects=effects)
+    assert result['ok'] and len(reads) == 4 and len(acts) == 1
+    assert outcome['postcondition_reuse']['reuses'] == 0
+
+
+@pytest.mark.parametrize('change', [
+    lambda o: o['window'].update(pid=999),
+    lambda o: o.update(truncated=True),
+    lambda o: o.update(dialogs=[{'hwnd': 300}]),
+    lambda o: o.update(scope='another_scope'),
+    lambda o: o.update(blocked_reason='owned_window_requires_manual_attention',
+                       blocked_windows=[{'hwnd': 300, 'class_name': '#32770'}]),
+    lambda o: o['controls'].append(deepcopy(o['controls'][0])),
+    lambda o: o['controls'][0].update(selected=False),
+    lambda o: o.update(application='another_app'),
+])
+def test_proven_invalid_after_fails_unknown_without_fallback_or_replay(tmp_path, monkeypatch, change):
+    root, backend, result, outcome, reads, acts = after_run(tmp_path, monkeypatch, change=change)
+    assert result['state'] == 'unknown' and len(reads) == 2 and len(acts) == 1
+    assert outcome['postcondition_reuse']['reuses'] == 0
+    with pytest.raises(ComputerError, match='windows_unknown_requires_review'):
+        task.run(root, backend)
+    assert len(reads) == 2 and len(acts) == 1
+
+
+@pytest.mark.parametrize('effects', ['none', 'unknown'])
+def test_none_or_unknown_effect_never_reuses_after(tmp_path, monkeypatch, effects):
+    _, _, result, outcome, reads, acts = after_run(tmp_path, monkeypatch, effects=effects)
+    assert result['state'] == 'unknown' and len(reads) == 2 and len(acts) == 1
+    assert outcome['postcondition_reuse']['reuses'] == 0
+
+
+def test_explicit_null_after_is_not_a_legacy_missing_observation(tmp_path, monkeypatch):
+    _, _, result, outcome, reads, acts = after_run(tmp_path, monkeypatch, null_after=True)
+    assert result['state'] == 'unknown' and len(reads) == 2 and len(acts) == 1
+    assert outcome['postcondition_reuse']['reuses'] == 0
+
+
+def test_cancelled_before_consumption_does_not_count_a_reuse(tmp_path, monkeypatch):
+    _, _, result, outcome, reads, acts = after_run(tmp_path, monkeypatch, stop_after_effect=True)
+    assert result['state'] == 'unknown' and len(reads) == 2 and len(acts) == 1
+    assert outcome['postcondition_reuse']['reuses'] == 0
+
+
 def test_unknown_task_never_replays_or_switches_provider(tmp_path):
     from test_windows_task import Backend
     bound = task.create(tmp_path, goal(), provider_binding=auto.PROVIDER_BINDING)

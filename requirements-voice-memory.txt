@@ -1,0 +1,10 @@
+# Isolated worker only: never install these into the frozen audio environment.
+mem0ai==2.2.1
+fastembed==0.9.1
+qdrant-client==1.20.0
+onnxruntime==1.27.0
+numpy==2.4.6
+pydantic==2.13.4
+tokenizers==0.22.2
+huggingface-hub==0.36.2
+filelock==3.29.1

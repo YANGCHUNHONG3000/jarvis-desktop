@@ -1294,7 +1294,7 @@ class GoalPanel:
                 from . import office_edit_adapter
                 try:
                     stage=office_edit_adapter.status(office_edit_adapter.DEFAULT_STORE,office_edit_adapter.current_candidate())
-                    if stage['remaining'] <= 0:
+                    if not (stage['can_execute'] if 'can_execute' in stage else stage['remaining'] > 0):
                         self.open_edit_adapter()
                         return
                 except (ValueError,OSError):

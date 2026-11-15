@@ -1,0 +1,55 @@
+# RFC-010 (ARCH-009) — Smoke CI
+#
+# Purpose: validate the PLATFORM ORCHESTRATION (not product capabilities)
+# using deterministic providers. Strict 0/0/0: 0 secrets / 0 network /
+# 0 hardware. Requires NO repository secrets (RFC-010 Acceptance Case 5).
+#
+# Smoke owns composition, not production defaults (RFC-010 §4.3): production
+# defaults (deepseek/volc) are never touched; this workflow composes
+# DeterministicLLM + DeterministicTTS + Fake ASR via validation/smoke.py.
+#
+# Guardrail: do NOT add DEEPSEEK_API_KEY / VOLC_API_KEY or any secret here —
+# that would void RFC-010 Acceptance Case 5. Real-key validation belongs to
+# the separate integration/nightly layer, not smoke.
+name: Jarvis Smoke
+
+"on":
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # Dependencies actually required by validation/smoke.py's import chain
+      # (verified 2026-08-01): websockets (tts/worker -> tts/volc),
+      # numpy + sounddevice (audio/player, imported at soak_runner top).
+      # protocols_ is vendored in-repo (tts/protocols_.py, fix 008c289).
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install websockets numpy sounddevice requests beautifulsoup4 Pillow pytest
+
+      - name: Focused offline source checks
+        run: python -m pytest tests/test_model_budget.py tests/test_dsh_native_input.py tests/test_voice_avatar.py tests/test_voice_time.py tests/test_public_voice_bundle.py -q --tb=short
+
+      - name: Run smoke (0/0/0 orchestration)
+        run: python validation/smoke.py
+
+      - name: Upload artifacts
+        if: always()               # upload even on failure, for diagnosis
+        uses: actions/upload-artifact@v4
+        with:
+          name: smoke-artifacts
+          path: validation/artifacts/**
+          if-no-files-found: warn

@@ -228,7 +228,13 @@ def _button(text):
 
 def _pump(root):
     assert root.afters
-    root.afters.pop(0)()
+    # A GUI tick consumes all callbacks already queued, including the separate
+    # Office action-panel poll registered before the main history/result poll.
+    # Keep callbacks scheduled by this tick for the next tick, as Tk does;
+    # executing just the first callback can leave delivered results unconsumed.
+    callbacks, root.afters = root.afters, []
+    for callback in callbacks:
+        callback()
 
 
 @pytest.fixture

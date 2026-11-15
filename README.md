@@ -1,46 +1,48 @@
-# Jarvis Desktop Agent
+# Jarvis — Desktop and Voice Assistant
 
-[中文说明](README.zh-CN.md) · [Quickstart](docs/QUICKSTART.md) · [Contributing](CONTRIBUTING.md)
+[中文说明](README.zh-CN.md) · [Desktop setup](docs/QUICKSTART.md) · [Voice setup](docs/VOICE_INSTALL.md) · [Release checks](docs/RELEASE_CHECKS.md)
 
-Jarvis Desktop Agent is a Windows desktop automation and research service. This public release covers the independent `agent_service` and ten `run_jarvis_*.py` launchers. It does not require the voice runtime or OpenClaw.
+An independent Windows personal assistant developed through human–AI collaboration. This release includes the desktop agent and **the complete current voice implementation**, local memory, installers, tests and third-party notices. OpenClaw is not required. Credentials, user data and private development history are not distributed.
 
-## What it can do
+## Implemented capabilities
 
-- Search and inspect supported websites, check claims against quoted evidence, and create source-linked reports. Sign-in and CAPTCHA require local manual input.
-- Create, edit, verify and hand off supported WPS Word/Excel documents, including bounded table and multi-sheet workflows. Natural-language edits use observed locations, a reviewed plan, preserved originals and native readback.
-- Carry verified Office outputs into the next task; supported recovery rechecks completed steps and runs only the remaining work.
-- Split a supported Office-plus-Windows instruction into a bounded 2–4-step checklist. Review the split and each step before execution; verified Office output batches carry forward, and supported recovery continues unfinished steps.
-- Observe supported Windows windows and controls, propose bounded goals, and select a compatible native, Winapp or Windows-MCP executor. Receipts record the selected route; an unknown external effect stops execution without automatic replay.
-- Use optional selected-window image assistance for reviewed candidates. Image assistance requires explicit opt-in; it does not authorize arbitrary screen coordinates.
-- Match tasks to reviewed capabilities and manage adapter drafts through offline checks, review, bounded trials and activation.
+- Chinese ASR/LLM/TTS conversation, local wake-word gating, headphone interruption, configurable startup presentation and a six-state desktop avatar. The realtime setup uses your own DeepSeek and Doubao voice API access.
+- Cross-session local memory with review, correction, disabling and restoring of records; user preferences and optional proactive contact. Quiet requests and explicit stop take precedence.
+- Optional search, public-page reading and explicitly selected images/screenshots. Private, dynamic and login-only pages are not guaranteed.
+- Supported browser interaction and WPS Word/Excel copy editing with reviewed scope, format/formula preservation, source verification and artifact handoff.
+- Native DSH integration with guarded Winapp, Windows-MCP and agent-desktop routes; supported mixed-task and remaining-step recovery. External runtimes are obtained separately.
+- Persistent usage ledgers, durable receipts and refusal to replay unknown effects. Local diagnostic export excludes keys, recordings, conversation bodies, memory contents and raw provider responses.
 
-These implemented workflows are bounded by their supported source, application and evidence contracts. General desktop autonomy, arbitrary generated-code execution, arbitrary document layouts and a complete voice-integrated assistant remain outside this desktop release. Missing or changed evidence can require clarification or stop execution.
+The desktop and voice entry points are included. A unified voice-to-any-application agent, arbitrary self-modifying code and general desktop autonomy remain in development. Skills/adapters have bounded reviewed support. Some native restart cases remain unresolved; see the release checks. Sign-in and CAPTCHA are local human handoffs.
 
-Office execution also requires the existing reviewed adapter qualification or bounded trial allowance. A completed demonstration does not grant unlimited activation; an exhausted allowance stops new execution until the qualification/activation process is completed.
+## Start on Windows
 
-The current update adds guarded Windows providers, natural-language Office editing and verified continuation. See [release checks and limits](docs/RELEASE_CHECKS.md). Development-machine acceptance and public-snapshot checks are recorded separately; private evidence fixtures are absent.
+For voice, keep the complete directory and run **启动贾维斯语音.cmd**. Read [voice setup](docs/VOICE_INSTALL.md), prepare the isolated environment, and enter your own credentials and usage consent locally. Provider APIs may charge for usage.
+
+For desktop development with Python 3.12:
+
+```powershell
+python -m pip install -r requirements-desktop.txt
+python run_jarvis_assistant.py
+```
+
+Use the dependency set for your entry point. Memory and optional native tools use separate environments. Model weights, API credits, WPS/Edge installers and activated Office adapter qualifications are not included. Fresh-machine installation still needs local setup and acceptance.
+
+## Long-term direction
+
+An independent personal voice assistant that understands tasks, finds existing skills, proposes missing adapters, tests and reviews them in isolation, then enables them gradually with rollback. Work and daily-life support should extend across computers and future frontends. Robots, smart glasses, hands-free access for people with motor impairments, and accessible reading/navigation are **planned applications**, not delivered hardware integrations or validated assistive/medical products.
+
+## Privacy and license
+
+New users bring their own credentials. Voice and desktop model permissions are separate setup decisions. Never bypass unresolved reservations or commit keys, recordings, emails, memory databases or captured documents.
+
+The public avatar is original MIT geometric artwork reproducible with tools/generate_public_avatar.py; locally customized character art is excluded. Models and dependencies keep their own licenses; see [third-party software](THIRD_PARTY.md). Project code and public geometric art use the MIT license.
 
 ## Core creators
 
 - **[YANGCHUNHONG3000](https://github.com/YANGCHUNHONG3000)** — project initiator, product direction and maintainer.
-- **ChatGPT / Codex (AI development collaborator)** — contributed to architecture, implementation, bug fixes, testing, code review and technical documentation.
+- **ChatGPT / Codex (AI development collaborator)** — architecture, implementation, debugging, testing, review and documentation.
 
-This credit records human–AI collaboration. Final project and release decisions remain with the human maintainer.
+Project and release decisions remain with the human maintainer.
 
-## Requirements and setup
-
-Windows 10/11, Python 3.12, Microsoft Edge, and WPS Office with Writer and Spreadsheets installed. See [Quickstart](docs/QUICKSTART.md) for setup and launch examples.
-
-Fresh-machine installation has not been verified. Word and Excel COM compatibility across different Office installations has not been accepted; this release documents WPS. The desktop release does not include voice, local/cloud model weights, user data, credentials, or private history.
-
-## Cloud model and spending controls
-
-Cloud calls require an owner-created local permission file and a local API key. Supported DeepSeek and OpenAI paths share one persistent usage/cost ledger. Selected task text, and an explicitly enabled window image where applicable, may be sent to the configured provider.
-
-Local authorization supports `limited` mode (CNY 5 for both the New York calendar day and rolling 24 hours) or explicitly authorized `unlimited` mode (no local amount cap). Unlimited mode does not provide provider credits or remove platform quotas. Accounting failures still stop calls, and unknown reservations remain held. Do not replace the ledger or clear unresolved holds to bypass a stop.
-
-Keys and permission files must stay local and uncommitted. See [Quickstart](docs/QUICKSTART.md) for the configuration contract. Cost estimates are conservative local accounting, not a provider invoice.
-
-## License and status
-
-The original project is released under the MIT License. Copyright (c) 2026 YANGCHUNHONG3000 and contributors. See [Third-party notices](THIRD_PARTY.md) for dependency information. This is an early public release; no external adoption or fresh-install claim is made.
+The optional legacy bidirectional WebSocket demo is not redistributed; its local setup and terms are described in THIRD_PARTY.md. The current SSE voice companion is complete without it.

@@ -190,7 +190,51 @@ def test_unstable_observation_stops_after_two_refreshes(root):
     backend.on_observe = lambda b: b.controls[0].update(runtime_id=[b.observations])
     result = wt.run(root, backend)
     assert result['code'] == 'windows_reobservation_limit'
-    assert backend.observations == 6 and not backend.calls
+    assert backend.observations == 4 and not backend.calls
+
+
+def test_late_target_is_reobserved_before_empty_candidates_stop(root):
+    backend = Backend()
+    backend.controls = []
+    def appear(b):
+        if b.observations == 2:
+            b.controls = [control(id='late-target')]
+    backend.on_observe = appear
+    assert wt.run(root, backend)['ok']
+    assert len(backend.calls) == 1 and backend.calls[0][0]['id'] == 'late-target'
+    # Initial + changed preflight + stable preflight + worker check +
+    # independent postcondition + final. No redundant read of changed state.
+    assert backend.observations == 6
+    outcome = wt._load(root / 'attempts' / '0001' / 'outcome.json')[0]
+    assert outcome['backend_calls']['observe']['calls'] == 5
+    assert outcome['backend_calls']['act']['calls'] == 1
+    assert all(metric['seconds'] >= 0 for metric in outcome['backend_calls'].values())
+
+
+def test_changed_preflight_already_satisfied_needs_no_candidates_or_action(root):
+    backend = Backend()
+    def satisfy(b):
+        if b.observations == 2:
+            b.controls[0]['selected'] = True
+    backend.on_observe = satisfy
+    backend.candidates = lambda *args: pytest.fail('fresh state is already satisfied')
+    assert wt.run(root, backend)['ok']
+    assert backend.observations == 3 and not backend.calls
+
+
+def test_cancellation_before_carried_observation_never_completes(root):
+    backend = Backend()
+    cancelled = []
+    def satisfy_then_cancel(b):
+        if b.observations == 2:
+            b.controls[0]['selected'] = True
+            cancelled.append(True)
+    # The observe helper checks after reading, so cancellation cannot be
+    # concealed by the new state or enter the carried-observation fast path.
+    backend.on_observe = satisfy_then_cancel
+    result = wt.run(root, backend, stop=lambda: bool(cancelled))
+    assert result['state'] == 'paused' and result['completed'] == []
+    assert not backend.calls
 
 
 def test_pause_restart_skips_completed_and_preserves_receipt(tmp_path):

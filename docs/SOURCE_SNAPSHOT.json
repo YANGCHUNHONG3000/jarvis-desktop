@@ -1,0 +1,40 @@
+{
+  "schema": 1,
+  "source_commit": "1897542d42cfb85a2252a999dee20dc0ac552ea3",
+  "public_parent": "b373afa5b7cb57d0cb0f666b8a64fda6867b316c",
+  "release_date": "2026-11-14",
+  "mode": "independent public snapshot; no private commit history",
+  "components": [
+    "desktop agent",
+    "native DSH adapters",
+    "Office and Windows executors",
+    "current SSE voice companion",
+    "wake and local memory",
+    "avatar and startup",
+    "isolated voice installer",
+    "local diagnostic export"
+  ],
+  "checks": {
+    "offline_passed": 73,
+    "offline_skipped": 2,
+    "smoke_invariants_passed": 5,
+    "voice_bundle_content_files": 114,
+    "voice_bundle_manifest_entries": 1,
+    "paid_calls": 0
+  },
+  "public_changes": [
+    "original MIT geometric avatar",
+    "portable example email values",
+    "legacy protocol helper excluded pending redistribution permission",
+    "legacy provider dependency loaded only when explicitly used"
+  ],
+  "excluded": [
+    "keys and credentials",
+    "recordings and caches",
+    "user conversations and memory databases",
+    "private history and acceptance artifacts",
+    "downloaded model weights and executables",
+    "in-progress uncommitted changes",
+    "custom local character art"
+  ]
+}

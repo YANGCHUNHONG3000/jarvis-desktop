@@ -16,7 +16,7 @@ MAX_CONDITIONS = 8
 _ACTIONS = {'selected': 'select', 'expanded': 'expand', 'collapsed': 'collapse',
             'focused': 'focus', 'value': 'set_value', 'checked': 'toggle'}
 SYSTEM = '''Return JSON only: {"conditions":[{"id":"listed candidate ID",
-"state":"selected|expanded|collapsed|focused|value|checked|navigate|fill|dismiss|directory|up|filename|cancel|search_text|preview_pane","value":true,"retain":false}]}.
+"state":"selected|expanded|collapsed|focused|value|checked|navigate|fill|dismiss|directory|up|filename|cancel|search_text|preview_pane|information","value":true,"retain":false}]}.
 Interpret the ENTIRE user request as desired Windows control states, not steps.
 Use only listed candidate IDs and each candidate's listed states. At most 8
 conditions. The same ID may have different states, never repeat the same ID/state.
@@ -80,7 +80,14 @@ proposal, value true and retain false. next_hit invokes the existing Find Next
 button for its locally verified current query and requires an actual distinct
 matching cell; close_find closes that original Find dialog while preserving the
 workbook. Neither edits a document, changes options or authorizes other buttons.
-Only use listed candidates; never manufacture an office action or its evidence.'''
+Only use listed candidates; never manufacture an office action or its evidence.
+OfficeInformation candidates are discovered registered information resources.
+Use only state information, a boolean value, retain false. word.statistics uses
+true and locally expands into opening, capturing the actual values, and closing
+the original panel. excel.display_formulas uses the requested boolean and locally
+expands into setting and independently reading back the same workbook window and
+sheet. These contracts never save document bytes. Do not split or omit their
+required phases, invent capabilities, or claim completion without actual values.'''
 
 
 def _condition(observation, selector, state, value, *, number=1, retain=False):
@@ -174,6 +181,16 @@ def _context(instruction, observations, visual_options=(), *, policy=None):
         for item in visual_options:
             if item['window'] != identity:
                 continue
+            if item.get('source', {}).get('kind') == 'office_information':
+                from .office_information import verify_candidate as verify_information_candidate
+                if not getattr(policy, 'allow_information_options', False):
+                    continue
+                verify_information_candidate(item, current=True)
+                target_id = f'W{number}I{len(rows)+1}'
+                rows.append({'id': target_id, 'type': 'OfficeInformation', 'label': item['label'],
+                             'states': ['information'], 'capability_id': item['source']['capability_id']})
+                targets[target_id] = (observation, None, ['information'], item)
+                continue
             office_option = item.get('source',{}).get('kind')=='winapp_office'
             if office_option:
                 if not getattr(policy,'allow_office_options',False):continue
@@ -234,7 +251,7 @@ def _goal(instruction, response, targets, *, policy=None):
     for number, item in enumerate(response['conditions'], 1):
         if (type(item) is not dict or set(item) != {'id', 'state', 'value', 'retain'}
                 or type(item['id']) is not str or item['id'] not in targets
-                or type(item['state']) is not str or item['state'] not in {*_ACTIONS, 'navigate','fill','dismiss','directory','up','filename','cancel','search_text','preview_pane','next_hit','close_find'}
+                or type(item['state']) is not str or item['state'] not in {*_ACTIONS, 'navigate','fill','dismiss','directory','up','filename','cancel','search_text','preview_pane','next_hit','close_find','information'}
                 or type(item['retain']) is not bool):
             raise ComputerError('windows_intent_response_invalid')
         target = targets[item['id']]
@@ -249,6 +266,15 @@ def _goal(instruction, response, targets, *, policy=None):
             # argument rather than the eventual field value. Bound it here too.
             raise ComputerError('windows_intent_target_denied')
         seen.add(pair)
+        if item['state'] == 'information':
+            from .office_information import conditions as information_conditions
+            if (not getattr(policy, 'allow_information_options', False) or len(target) != 4
+                    or item['retain'] or type(item['value']) is not bool
+                    or target[3].get('source', {}).get('kind') != 'office_information'
+                    or len(response['conditions']) != 1):
+                raise ComputerError('windows_intent_target_denied')
+            conditions.extend(information_conditions(target[3], item['value'], number=number))
+            continue
         if item['state'] in {'next_hit','close_find'}:
             from .windows_winapp_office import condition as office_condition
             if (not getattr(policy,'allow_office_options',False) or len(target)!=4 or item['retain']

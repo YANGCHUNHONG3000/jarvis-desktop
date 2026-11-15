@@ -1,0 +1,10 @@
+# API companion transport / legacy --manual trial.
+# Headphone first install: requirements-voice-realtime.txt and docs/VOICE_INSTALL.md.
+# Owner-only mode additionally requires CAM++ and an enrolled voiceprint.
+requests==2.34.2
+beautifulsoup4==4.15.0
+websockets==16.0
+filelock==3.29.1
+sounddevice==0.5.5
+numpy>=1.24.0
+tzdata>=2024.1

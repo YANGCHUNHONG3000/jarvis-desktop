@@ -537,7 +537,7 @@ def main(argv=None):
 
     root = tk.Tk()
     root.title("Jarvis · 个人助手")
-    root.geometry("780x800")
+    root.geometry("780x900")
     messages = queue.Queue()
     history_messages = queue.Queue()
     mail_export_messages = queue.Queue()
@@ -714,7 +714,9 @@ def main(argv=None):
               justify="left").pack(anchor="w", pady=8)
     search_capabilities()
 
-    ttk.Label(task_tab, text="用自己的话描述任务：").pack(anchor="w")
+    instruction_heading = ttk.Frame(task_tab)
+    instruction_heading.pack(fill='x')
+    ttk.Label(instruction_heading, text="用自己的话描述任务：").pack(side='left')
     task_text = tk.Text(task_tab, height=6, wrap="word")
     from agent_service.instruction_draft import InstructionDraft
     task_draft = InstructionDraft(task_text)
@@ -723,6 +725,115 @@ def main(argv=None):
     office_chain = None
     office_chain_route_binding = None
     task_text.pack(fill="both", expand=True, pady=8)
+    voice_dialog = {'panel': None}
+    native_dsh_dialog = {'panel': None}
+    from agent_service.dsh_native_entry import NATIVE_MODE, LEGACY_MODE, main_inputs
+    execution_mode = tk.StringVar(value=NATIVE_MODE)
+    native_carry = tk.BooleanVar(value=True)
+    native_source_status = tk.StringVar(value='DSH 来源会在审阅页显示；范围确认后才执行。')
+
+    def native_source_changed(summary):
+        names = [Path(a['path']).name for a in summary.get('artifacts', [])]
+        if not names:
+            names = [Path(p).name for p in summary.get('input_paths', [])]
+        native_source_status.set('DSH 来源：' + ('、'.join(names) if names else
+            ('历史成果待核验' if summary.get('source_run') else '无')))
+
+    def native_handoff_current(context):
+        return (type(context) is dict and task_draft.unchanged(context['draft'])
+                and source_choice['generation'] == context['source_generation']
+                and source_label.get() == context['source_label']
+                and native_carry.get() == context['carry']
+                and execution_mode.get() == context['mode']
+                and route_scope.get() == context['route_scope'])
+
+    def native_main_submitted(_ticket, _context):
+        task_status.set('DSH 正在执行；可继续写下一条草稿。请在 DSH 页查看进度或停止。')
+
+    def native_main_completed(_ticket, record, context):
+        if record.get('status') == 'execution_completed':
+            if context is not None and native_handoff_current(context):
+                cleared = task_draft.complete(context['draft'])
+                instruction_state.set('DSH 本次执行已结束，原指令保留在任务历史中。' if cleared else
+                                      'DSH 本次执行已结束，当前新草稿已保留。')
+            elif context is not None:
+                instruction_state.set('DSH 执行已结束；主界面新的草稿或来源选择已保留。')
+            task_status.set('DSH 执行已结束；' + ('核验成果可续用。' if record.get('artifacts') else '未产生可续用成果。')
+                            + '请在 DSH 页核对答复和未完成部分，退出正常不代表目标全部完成。')
+
+    def native_dsh_busy(value):
+        if value:
+            active['kind'] = 'native_dsh'
+            notify_goal_external_activity(True, force=True)
+        elif active['kind'] == 'native_dsh':
+            active['kind'] = None
+            task_status.set('DSH 本次处理已结束；请在 DSH 页核对结果、失败或未完成部分。')
+        task_start.configure(state='disabled' if value else 'normal')
+        task_stop.configure(state='normal' if value else 'disabled')
+
+    def open_native_dsh(*, handoff=False, inputs=None, context=None):
+        from agent_service.dsh_native_panel import NativeDSHPanel
+        panel = native_dsh_dialog['panel']
+        if panel is None or panel.closed:
+            panel = NativeDSHPanel(root, busy=lambda: active['kind'] is not None,
+                on_busy=native_dsh_busy, on_submitted=native_main_submitted,
+                on_completed=native_main_completed,
+                on_source_changed=native_source_changed, handoff_is_current=native_handoff_current)
+            native_dsh_dialog['panel'] = panel
+        panel.window.lift()
+        if handoff:
+            result = panel.offer_handoff(context['draft']['text'], input_paths=inputs, context=context)
+            task_status.set({'adopted': '已交给 DSH 审阅。请核对来源、站点和窗口范围后执行。',
+                'queued': '正在只读恢复 DSH 记录，完成后将显示本次指令供审阅；尚未执行。',
+                'conflict': '请在 DSH 审阅页核对新旧草稿和来源；未点击执行前不会调用模型。',
+                'busy': 'DSH 正在处理另一请求；主界面草稿保留。',
+                'blocked': 'DSH 当前无法接入请求；请查看审阅页说明，主界面草稿保留。'}.get(result,
+                '请在 DSH 页查看本次请求；主界面草稿保留。'))
+        return panel
+
+    ttk.Button(instruction_heading, text='DSH 直接执行…', command=open_native_dsh).pack(side='right')
+
+    def stop_voice_target():
+        stage = getattr(windows_panel, 'stage_panel', None)
+        if active['kind'] == 'native_dsh':
+            native_dsh_dialog['panel'].stop()
+        elif stage is not None and getattr(stage, 'running', False):
+            stage.stop()
+        elif getattr(office_actions, 'running', False):
+            office_actions.stop.set()
+        elif active['kind'] == 'mixed_task':
+            mixed_panel.stop()
+        elif active['kind'] == 'dsh_office':
+            dsh_entry.cancel()
+        elif active['kind'] == 'office_task_chain':
+            office_chain.cancel()
+        elif active['kind'] == 'office_task_planning':
+            office_task_entry.cancel()
+        elif active['kind'] == 'computer_goal':
+            goal_panel.stop()
+        elif active['kind'] == 'computer':
+            computer_panel.stop()
+        elif active['kind'] == 'windows_task':
+            windows_panel.stop()
+        elif active['kind'] == 'resume':
+            stop_resume()
+        else:
+            stop_research()
+
+    def open_voice_input():
+        from agent_service.voice_bridge_panel import VoiceBridgePanel
+        panel = voice_dialog['panel']
+        if panel is not None and not panel.closed:
+            panel.window.lift()
+            return
+        voice_dialog['panel'] = VoiceBridgePanel(
+            root, draft=task_draft, on_draft_changed=task_text_changed,
+            busy=lambda: (active['kind'] is not None or source_choice['pending'] or goal_panel.running
+                          or windows_panel.running or office_actions.running
+                          or getattr(windows_panel.stage_panel, 'running', False)),
+            stop_task=stop_voice_target, get_status=task_status.get)
+
+    ttk.Button(instruction_heading, text='语音输入／本地播报…', command=open_voice_input).pack(side='right')
     instruction_state = tk.StringVar(value="完整成功后自动清空未改动的指令；你新写的草稿会保留。")
     ttk.Label(task_tab, textvariable=instruction_state, wraplength=620).pack(anchor='w')
 
@@ -1754,6 +1865,24 @@ def main(argv=None):
     def start_task(*, mail_understanding=False):
         if active["kind"]:
             return
+        if not mail_understanding and execution_mode.get() == NATIVE_MODE:
+            ticket = task_draft.snapshot()
+            if not ticket['text'].strip() or len(ticket['text']) > 32000:
+                task_status.set('请填写 1 至 32000 个字符的任务描述。')
+                return
+            try:
+                inputs = main_inputs(source_choice, source_label.get().strip(),
+                                     carry=native_carry.get(), batch=route_scope.get() == '当前成果批次')
+                if inputs:
+                    inputs = [_validate_source_file(str(p)) for p in inputs]
+            except ValueError as exc:
+                task_status.set(str(exc))
+                return
+            context = {'draft': ticket, 'source_generation': source_choice['generation'],
+                       'source_label': source_label.get(), 'carry': native_carry.get(),
+                       'mode': execution_mode.get(), 'route_scope': route_scope.get()}
+            open_native_dsh(handoff=True, inputs=inputs, context=context)
+            return
         raw_text = task_text.get("1.0", "end-1c")
         instruction_ticket = task_draft.snapshot()
         if source_choice["retry_changed"]:
@@ -1929,6 +2058,12 @@ def main(argv=None):
         launch("agent", _task_command(request, task_root, source_path), task_root=task_root)
 
     def stop_research():
+        if active['kind'] == 'native_dsh':
+            native_dsh_dialog['panel'].stop()
+            return
+        if active['kind'] == 'dsh_office':
+            dsh_entry.cancel()
+            return
         if active["kind"] not in {"research", "agent", "agent_source_preparing",
                                   "agent_retry_preparing",
                                   "skill_preparing",
@@ -2343,6 +2478,22 @@ def main(argv=None):
     ttk.Label(mail_controls, text="理解邮件会上传所选邮件完整正文作上下文审查；编辑成果先本地选择范围，规划时才上传",
               wraplength=440, justify="left").pack(side="left", anchor="w")
 
+    native_route_controls = ttk.Frame(task_tab)
+    native_route_controls.pack(anchor='w', pady=(2, 0))
+    ttk.Label(native_route_controls, text='开始任务方式：').pack(side='left')
+    ttk.Combobox(native_route_controls, textvariable=execution_mode,
+                 values=(NATIVE_MODE, LEGACY_MODE), width=24, state='readonly').pack(side='left')
+    ttk.Checkbutton(native_route_controls, variable=native_carry,
+                    text='沿用 DSH 上一任务成果（审阅页核对）').pack(side='left', padx=6)
+    def open_workbuddy_trial():
+        if active['kind']:
+            task_status.set('请先等待当前任务结束，再打开 WorkBuddy 外包试验。')
+            return
+        from agent_service.workbuddy_panel import open_panel
+        open_panel(root, instruction=task_text.get('1.0', 'end-1c'))
+    ttk.Button(native_route_controls, text='WorkBuddy 外包试验…',
+               command=open_workbuddy_trial).pack(side='left', padx=6)
+    ttk.Label(task_tab, textvariable=native_source_status, wraplength=720).pack(anchor='w')
     task_buttons = ttk.Frame(task_tab)
     task_buttons.pack(anchor="w", pady=10)
     task_start = ttk.Button(task_buttons, text="开始任务", command=start_task)
@@ -2364,6 +2515,8 @@ def main(argv=None):
 
     from agent_service.workspace_resume import WorkspaceResume
 
+    office_draft_owner = __import__('uuid').uuid4().hex
+
     def workspace_context():
         from copy import deepcopy
         ref = source_choice['artifact_ref']
@@ -2375,6 +2528,7 @@ def main(argv=None):
             'payload': {'draft': task_text.get('1.0', 'end-1c'),
                         'records': records, 'source': selected},
             'revision': task_draft.snapshot(),
+            'draft_owner': office_draft_owner,
             'binding': {'source': dict(source_choice), 'label': source_label.get(),
                         'outputs': list(agent_outputs), 'selected': agent_output_choice.get()},
             'unavailable': bool(source_choice['pending'] or source_choice['auto_required']
@@ -2411,6 +2565,7 @@ def main(argv=None):
         agent_output_list.configure(values=tuple(agent_outputs))
         agent_output_choice.set(chosen)
         last_paths['agent'] = agent_outputs.get(chosen)
+        route_scope.set('当前选中资料' if ref else '当前成果批次')
         task_open.configure(state='normal' if chosen else 'disabled')
         task_dir.configure(state='normal' if chosen else 'disabled')
         source_choice.update(path=ref['artifact'] if ref else '', artifact_ref=ref,
@@ -2599,6 +2754,84 @@ def main(argv=None):
     ttk.Button(mixed_controls, text='拆分混合任务（云端）…', command=mixed_panel.new).pack(side='left')
     ttk.Button(mixed_controls, text='找回混合任务…', command=mixed_panel.restore).pack(side='left', padx=6)
     ttk.Label(mixed_controls, text='Office＋Windows：自然语言拆分，逐步审阅，只续未完成步骤。').pack(side='left')
+
+    from agent_service.dsh_gui import DshOfficeEntry
+
+    def dsh_busy(value):
+        if value:
+            active.update(kind='dsh_office')
+            notify_goal_external_activity(True, force=True)
+        elif active['kind'] == 'dsh_office':
+            active.update(kind=None)
+
+    dsh_entry = DshOfficeEntry(root=root, context=mixed_context, workspace_context=workspace_context,
+        busy=lambda: active['kind'] is not None or source_choice['pending'] or goal_panel.running,
+        on_busy=dsh_busy, apply=mixed_apply, status=task_status.set, task_base=TASK_ROOT)
+    dsh_controls = ttk.Frame(task_tab)
+    dsh_controls.pack(anchor='w', pady=(0, 4))
+    ttk.Button(dsh_controls, text='DSH 办公试用…', command=dsh_entry.start).pack(side='left')
+    ttk.Button(dsh_controls, text='DSH 混合试用…', command=lambda: dsh_entry.start(include_windows=True)).pack(side='left', padx=6)
+    ttk.Button(dsh_controls, text='停止 DSH', command=dsh_entry.cancel).pack(side='left', padx=6)
+    ttk.Button(dsh_controls, text='找回 DSH 成果', command=dsh_entry.restore).pack(side='left')
+    ttk.Button(dsh_controls, text='继续 DSH…', command=dsh_entry.continue_latest).pack(side='left', padx=6)
+    ttk.Label(dsh_controls, text='原范围内续接；差异另审。').pack(side='left', padx=6)
+
+    from agent_service.office_action_panel import OfficeActionPanel
+    def office_action_apply(verified):
+        if not mixed_apply(verified):
+            return False
+        task_status.set('办公操作成果已核验并接入文字和单元格编辑；无需重新选文件。')
+        return True
+
+    office_actions = OfficeActionPanel(root=root, context=mixed_context,
+        busy=lambda: active['kind'] is not None or source_choice['pending'] or goal_panel.running,
+        on_busy=mixed_busy, status=task_status.set, workspace_context=workspace_context,
+        edit_apply=office_action_apply, task_base=TASK_ROOT)
+    scoped_controls = ttk.Frame(task_tab)
+    scoped_controls.pack(anchor='w', pady=(0, 4))
+    ttk.Button(scoped_controls, text='办公连续操作…', command=office_actions.new).pack(side='left')
+    ttk.Button(scoped_controls, text='找回办公连续操作…', command=office_actions.restore).pack(side='left', padx=6)
+
+    openmaus_dialog = {'panel': None}
+
+    def openmaus_busy(value):
+        if value:
+            active.update(kind='openmaus_workbench')
+            notify_goal_external_activity(True, force=True)
+        elif active['kind'] == 'openmaus_workbench':
+            active.update(kind=None)
+
+    def accept_openmaus_artifacts(records):
+        from agent_service import workspace_state
+        if active['kind'] is not None or source_choice['pending'] or goal_panel.running:
+            raise ValueError('openmaus_main_busy')
+        # Read the current draft on the UI thread after the reviewed worker returns.
+        # It may be newer than the instruction displayed when handoff was approved.
+        payload = {'draft': task_text.get('1.0', 'end-1c'), 'records': records, 'source': None}
+        verified = workspace_state.verify(payload, TASK_ROOT)
+        if not apply_workspace(verified):
+            raise ValueError('openmaus_main_handoff_rejected')
+        tabs.select(task_tab)
+        task_status.set('隔离研发成果已接入当前批次，草稿保留；正在保存工作区。')
+        if not workspace.save():
+            raise ValueError('openmaus_workspace_save_failed')
+
+    def open_openmaus_workbench():
+        from agent_service.openmaus_panel import OpenMausPanel
+        current = openmaus_dialog['panel']
+        if current is not None and not current.closed:
+            current.window.deiconify()
+            current.window.lift()
+            return
+        if active['kind'] is not None or source_choice['pending'] or goal_panel.running:
+            task_status.set('已有任务运行，请等待后打开隔离研发。')
+            return
+        openmaus_dialog['panel'] = OpenMausPanel(root, base=TASK_ROOT,
+            store=ROOT/'data/openmaus-isolation/skills', jobs_root=ROOT/'data/openmaus-isolation/jobs',
+            external_busy=lambda: active['kind'] is not None or source_choice['pending'] or goal_panel.running,
+            on_busy=openmaus_busy, on_artifacts=accept_openmaus_artifacts)
+
+    ttk.Button(scoped_controls, text='OpenMaus 隔离研发…', command=open_openmaus_workbench).pack(side='left', padx=6)
 
     note_buttons = ttk.Frame(note_tab)
     note_buttons.pack(anchor="w", pady=10)
@@ -2827,6 +3060,7 @@ def main(argv=None):
         office_workspace_panel.poll()
         workspace.poll()
         office_task_entry.poll()
+        dsh_entry.poll()
         office_chain.poll()
         if time.monotonic() - budget_clock["updated"] >= 5:
             refresh_budget()
@@ -3727,9 +3961,25 @@ def main(argv=None):
             root.after(100, poll)
 
     def close():
+        native_panel = native_dsh_dialog['panel']
+        if native_panel is not None and not native_panel.closed:
+            native_panel.close()
+            if not native_panel.closed:
+                root.after(200, close)
+                return
+        if voice_dialog['panel'] is not None and not voice_dialog['panel'].closed:
+            voice_dialog['panel'].close()
         mail_navigation_panel.invalidate()
-        if active['kind'] == 'mixed_task':
+        if active['kind'] == 'openmaus_workbench':
+            if openmaus_dialog['panel'] is not None:
+                openmaus_dialog['panel'].close()
+            root.after(200, close)
+        elif active['kind'] == 'mixed_task':
             mixed_panel.close()
+            office_actions.close()
+            root.after(200, close)
+        elif active['kind'] == 'dsh_office':
+            dsh_entry.close()
             root.after(200, close)
         elif active['kind'] == 'office_task_chain':
             office_chain.close()
@@ -3770,7 +4020,11 @@ def main(argv=None):
         elif active["kind"] == "notepad":
             note_status.set("请先在记事本执行窗口完成或停止任务。")
         else:
+            if openmaus_dialog['panel'] is not None and not openmaus_dialog['panel'].closed:
+                openmaus_dialog['panel'].close()
             mixed_panel.close()
+            office_actions.close()
+            dsh_entry.close()
             office_chain.close()
             office_workspace_panel.close()
             workspace.close()

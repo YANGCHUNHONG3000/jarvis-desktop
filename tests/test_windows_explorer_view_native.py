@@ -375,6 +375,56 @@ def test_current_native_items_view_can_refresh_after_search(live, source):
     assert state['calls'] == [('Invoke', None)]
 
 
+def test_readonly_search_caption_race_reobserves_full_original_contract(live, source, monkeypatch):
+    state, _ = live
+    state['value'] = 'recording'
+    scenes = []
+    def scene(*args):
+        scenes.append(True)
+        return {'title': WINDOW['title'] if len(scenes) == 1 else 'Search results',
+                'rect': source['binding']['scene']['rect']}
+    monkeypatch.setattr(native, '_scene', scene)
+    after = native.observe(WINDOW, source, 'search_text', 'recording', lambda: None)
+    assert after['verified'] and after['facts']['binding']['scene']['title'] == 'Search results'
+    assert len(scenes) == 4 and state['calls'] == [] and state['activate'] == []
+
+
+def test_search_geometry_change_remains_rejected_after_three_readonly_attempts(live, source, monkeypatch):
+    calls = []
+    def moved(*args):
+        calls.append(True)
+        return {'title': 'Search results', 'rect': [1, 0, 900, 600]}
+    monkeypatch.setattr(native, '_scene', moved)
+    with pytest.raises(ComputerError, match='scene_changed') as error:
+        native.observe(WINDOW, source, 'search_text', 'recording', lambda: None)
+    assert len(calls) == 3 and error.value.content_diagnostic['read_attempts'] == 3
+    assert live[0]['calls'] == [] and live[0]['activate'] == []
+
+
+def test_preview_caption_race_is_not_retried(live, source, monkeypatch):
+    calls = []
+    def changed(*args):
+        calls.append(True)
+        return {'title': str(len(calls)), 'rect': source['binding']['scene']['rect']}
+    monkeypatch.setattr(native, '_scene', changed)
+    with pytest.raises(ComputerError, match='scene_changed'):
+        native.observe(WINDOW, source, 'preview_pane', '', lambda: None)
+    assert len(calls) == 2 and live[0]['calls'] == [] and live[0]['activate'] == []
+
+
+def test_search_scene_retry_checks_cancellation_before_another_read(live, source, monkeypatch):
+    reads = []
+    def changed(*args):
+        reads.append(True)
+        raise ComputerError('windows_explorer_view_scene_changed')
+    def cancelled():
+        raise ComputerError('test_cancelled')
+    monkeypatch.setattr(native, '_current', changed)
+    with pytest.raises(ComputerError, match='test_cancelled'):
+        native.observe(WINDOW, source, 'search_text', 'recording', cancelled)
+    assert len(reads) == 1 and live[0]['calls'] == []
+
+
 @pytest.mark.parametrize('failures', [1, 2, 3])
 def test_only_element_not_available_gets_three_bounded_read_attempts(live, source, monkeypatch, failures):
     current = native._current; calls = []

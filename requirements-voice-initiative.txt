@@ -1,0 +1,3 @@
+# Isolated pure-Python one-shot scheduler, MIT; no Windows scheduled task.
+APScheduler==3.11.3
+tzlocal==5.3.1

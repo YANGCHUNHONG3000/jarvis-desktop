@@ -1,13 +1,11 @@
-# Python 3.12. Versions recorded on the development machine.
-# Fresh-machine installation and Office compatibility remain unverified.
+# Desktop/source-research slice only. Current-machine versions, Python 3.12.
+# Fresh-computer installation has not yet been accepted; no automatic downloads.
 requests==2.34.2
 beautifulsoup4==4.15.0
+# Selected-window annotation in the GUI host; native workers keep BMP capture.
+pillow==11.3.0
 playwright==1.61.0
 openpyxl==3.1.5
-lxml==6.1.1
-tzdata==2026.2
 pywinauto==0.6.9; sys_platform == "win32"
 comtypes==1.4.17; sys_platform == "win32"
 pywin32==312; sys_platform == "win32"
-# Selected-window image annotation in the GUI host.
-pillow==11.3.0

@@ -31,3 +31,14 @@ venv/
 *.egg-info/
 build/
 dist/
+outputs/
+profiles/
+*token*.txt
+*credentials*.json
+*.onnx
+*.safetensors
+*.pt
+*.pth
+node_modules/
+# External legacy provider demo: obtain under provider terms, never redistribute.
+tts/protocols_.py

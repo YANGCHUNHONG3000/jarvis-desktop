@@ -14,7 +14,16 @@ def target_text(condition):
     from .windows_visual_forms import is_goal as form_goal, review_text as form_text
     from .windows_visual import is_goal as visual_goal, decode
     selector, value = condition['selector'], condition['value']
-    if office.is_goal(selector):
+    from . import office_information as information
+    if information.is_goal(selector):
+        token, proof = information.decode(selector, value)
+        detail = {'open': '打开受审信息面板', 'capture': '读取实际值并保存来源证据',
+                  'close': '仅关闭原面板并核验其消失', 'set': '设置视图状态并核验',
+                  'readback': '独立读取实际视图状态'}[token['phase']]
+        detail += '；绑定文件：' + proof['document']['path']
+        if token['phase'] in {'set', 'readback'}:
+            detail += '；期望值：' + str(token['desired'])
+    elif office.is_goal(selector):
         item, source = office.decode(selector, value)
         detail = ('执行查找并核验实际命中，查询词：' + repr(source['query'])
                   if item['source']['role'] == 'next_hit' else '关闭原查找窗口并核验其销毁；保留工作簿')
@@ -105,7 +114,24 @@ class WindowsStagesPanel:
                          '不要在聊天里提供密码或验证码。')
                 text += ('\n原操作作用未知，禁止直接重试。' if summary['state'] == 'unknown' else
                          '\n处理后点击“已处理弹窗，重新观察并继续”，复用原批准目标。')
+            if summary and summary.get('information_adapter_current') is False:
+                text += '\n\n此任务使用旧版信息能力，当前仅供查看；原状态保留。'
             text += '\n\n本阶段之后待续（模型草稿，请核对）：\n' + (state['remaining_instruction'] or '模型未列出更多步骤；完整任务仍待你验收。')
+            for delivered in state.get('information_results', []):
+                if delivered['capability_id'] == 'word.statistics':
+                    value = delivered['value']
+                    included = value['statistics_scope']['include_textboxes_footnotes_endnotes']
+                    text += ('\n\n当前文档字数：' + str(value['statistics']['words'])
+                             + '\n包括文本框、脚注和尾注：' + ('是' if included else '否'))
+                else:
+                    text += '\n\n已读取信息：' + str(delivered['value'])
+                    if delivered.get('view_effect'):
+                        text += ('\n工作簿当前保存标记：' + ('已保存' if delivered['actual_saved'] else '有未保存状态')
+                                 + '；已核验磁盘文件字节未变化。')
+                text += ('\n来源：' + delivered['source']
+                         + '\n文件：' + delivered['document']['path'] + '\n回执：' + delivered['receipt'])
+            if state.get('required_information_verified'):
+                text += '\n\n注册信息资源的全部阶段与结果交付已核验。'
             self.path.set(str(state['root']))
         self.preview.configure(state='normal'); self.preview.delete('1.0', 'end')
         self.preview.insert('1.0', text); self.preview.configure(state='disabled')
@@ -165,20 +191,25 @@ class WindowsStagesPanel:
             nonlocal root
             if self.stopped.is_set():
                 raise ComputerError('windows_intent_cancelled')
-            if root is None:
-                binding = getattr(self.get_backend(), 'provider_binding', None)
-                root = workflow.create(self.instruction, self.observations, parent=self.session_base,
-                    visual_context=visual_context,
-                    **({'provider_binding': binding} if binding else {}))
-                self.messages.put(('created', root, None))
-            current = workflow.load(root)
-            if not current['can_advance']:
-                return current
+            if root is not None:
+                current = workflow.load(root)
+                if not current['can_advance']:
+                    return current
             if self.client_factory is None:
                 from .model import CloudClient
                 client = CloudClient(should_stop=self.stopped.is_set)
             else:
                 client = self.client_factory(self.stopped.is_set)
+            if root is None:
+                def created(path):
+                    nonlocal root
+                    root = path
+                    # Notification only; never wait for user interaction here.
+                    self.messages.put(('created', root, None))
+                return workflow.create_and_advance(self.instruction,
+                    [o['window'] for o in self.observations], self.get_backend(), client,
+                    parent=self.session_base, visual_context=visual_context,
+                    stop=self.stopped.is_set, task_base=self.task_base, on_created=created)
             return workflow.advance(root, self.get_backend(), client, stop=self.stopped.is_set, task_base=self.task_base)
         self.start(plan)
 

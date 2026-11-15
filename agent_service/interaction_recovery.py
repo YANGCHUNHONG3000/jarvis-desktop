@@ -264,8 +264,11 @@ def _inspect(session, run, *, child=None, allow_unclaimed=False, seen=(), succes
         if manifest != {'source_root':item['source_root'], 'spec':item['spec'],
                         'run':str(root), 'step':str(step)}:
             raise ComputerError('recovery_manifest_changed')
-        evidence['outputs'][str(artifact.parent)] = _inventory(
-            artifact.parent, exclude=('~$'+artifact.name,))
+        owners = ('~$'+artifact.name,)
+        if artifact.suffix.casefold() == '.docx':
+            # Word also replaces the first two filename characters with ~$.
+            owners += ('~$'+artifact.name[2:],)
+        evidence['outputs'][str(artifact.parent)] = _inventory(artifact.parent, exclude=owners)
         done.append(item['id'])
         artifacts.append({'kind':item['spec']['kind'], 'path':actual['artifact'],
                           'sha256':actual['sha256'], 'provenance':'office_edit'})

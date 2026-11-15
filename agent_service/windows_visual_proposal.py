@@ -171,6 +171,10 @@ def propose(instruction, observations, backend, client, *, stop=lambda:False,
         fresh.append(current)
     tool_only = getattr(backend, 'provider_binding', None) is not None
     candidates=[] if tool_only else discover([o['window'] for o in fresh if 'form_snapshot' not in o and 'reviewed_snapshot' not in o])
+    if getattr(backend, 'allow_information_options', False):
+        for observed in fresh:
+            if observed['application'] == 'wps' and not observed['dialogs']:
+                candidates.extend(backend.information_options(observed['window'], stop=stop))
     if getattr(backend,'allow_office_options',False):
         from .windows_winapp_office import candidates_for
         for observed in fresh:

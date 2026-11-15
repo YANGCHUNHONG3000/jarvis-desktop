@@ -318,6 +318,44 @@ def _formula_expectations(observed):
         raise EditError("edit_formula_unsupported") from exc
 
 
+def _filter_defined_names(parts, sheets):
+    """Allow only inert local filter ranges, never formula/name definitions."""
+    workbook = _xml(parts['xl/workbook.xml'])
+    containers = workbook.findall(f'{{{S}}}definedNames')
+    if len(containers) > 1:
+        raise EditError('edit_formula_unsupported')
+    seen = set()
+    from openpyxl.utils.cell import absolute_coordinate, range_boundaries
+    for container in containers:
+        if container.attrib or (container.text or '').strip():
+            raise EditError('edit_formula_unsupported')
+        for node in container:
+            index = node.get('localSheetId', '')
+            if (node.tag != f'{{{S}}}definedName' or node.get('name') != '_xlnm._FilterDatabase'
+                    or set(node.attrib) != {'name', 'localSheetId', 'hidden'} or node.get('hidden') != '1'
+                    or not re.fullmatch(r'0|[1-9][0-9]*', index) or int(index) >= len(sheets)
+                    or index in seen or len(node) or (node.tail or '').strip()):
+                raise EditError('edit_formula_unsupported')
+            seen.add(index)
+            name, part = list(sheets.items())[int(index)]
+            filters = _xml(parts[part]).findall(f'{{{S}}}autoFilter')
+            if len(filters) != 1:
+                raise EditError('edit_formula_unsupported')
+            area = filters[0].get('ref', '')
+            if not re.fullmatch(r'[A-Z]{1,2}[1-9][0-9]{0,2}:[A-Z]{1,2}[1-9][0-9]{0,2}', area):
+                raise EditError('edit_formula_unsupported')
+            left, top, right, bottom = range_boundaries(area)
+            if not (left <= right <= 52 and top <= bottom <= 500):
+                raise EditError('edit_formula_unsupported')
+            absolute = absolute_coordinate(area)
+            quoted = "'" + name.replace("'", "''") + "'!" + absolute
+            allowed = {quoted}
+            if re.fullmatch(r'[\w.]+', name):
+                allowed.add(name + '!' + absolute)
+            if node.text not in allowed:
+                raise EditError('edit_formula_unsupported')
+
+
 def _observe(path, kind, observation_version=1):
     if (type(observation_version) is not int or observation_version not in (1, 2)
             or (kind != "document" and observation_version != 1)):
@@ -388,10 +426,8 @@ def _observe(path, kind, observation_version=1):
     finally:
         book.close()
     observed = {"sheets": output}
+    _filter_defined_names(parts, sheets)
     if any(type(cell["value"]) is dict for sheet in output for cell in sheet["cells"]):
-        workbook = _xml(parts["xl/workbook.xml"])
-        if workbook.findall(f"{{{S}}}definedNames/{{{S}}}definedName"):
-            raise EditError("edit_formula_unsupported")
         _formula_expectations(observed)
     if len(json.dumps(observed, ensure_ascii=False)) > 64_000:
         raise EditError("edit_observation_limit")

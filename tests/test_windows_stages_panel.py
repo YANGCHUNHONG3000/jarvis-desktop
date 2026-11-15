@@ -72,6 +72,25 @@ def test_collapsed_target_explains_expanded_state(tmp_path):
     assert '收起（展开状态 = False）' in ui.target_text(condition)
 
 
+def test_native_statistics_schema_is_delivered_in_gui(panel, tmp_path):
+    from agent_service import office_information_native as native
+    value = native._statistics(['字数', '267', '页数', '1'])
+    value['statistics_scope'] = native._statistics_checkbox({'controls': [
+        {'id': 'scope', 'type': 'CheckBox', 'visible': True, 'checked': 0,
+         'name': '包括文本框、脚注和尾注', 'runtime_id': [1, 2]}]})
+    state = view(tmp_path, 'verified', '')
+    state['information_results'] = [{'capability_id': 'word.statistics', 'value': value,
+        'source': 'native_UIA_exact_owned_panel_static_text_and_scope_two_reads',
+        'document': {'path': 'C:/bound.docx'}, 'receipt': 'immutable-receipt'}]
+    state['required_information_verified'] = True
+    panel.state = state
+    panel.render()
+    rendered = panel.preview.get('1.0', 'end')
+    assert '当前文档字数：267' in rendered
+    assert '包括文本框、脚注和尾注：否' in rendered
+    assert 'C:/bound.docx' in rendered and 'immutable-receipt' in rendered
+
+
 def test_failed_stage_reports_cause_without_claiming_restoration(root,panel,tmp_path,monkeypatch):
     result=view(tmp_path,'failed')
     result['summary']['cause_code']='winapp_target_changed'
@@ -119,13 +138,57 @@ def test_pending_restored_does_not_create_client_or_execute(root,panel,tmp_path,
 
 def test_planning_failure_keeps_created_path(root,panel,tmp_path,monkeypatch):
     state=view(tmp_path);state.update(stage_number=0,task_root=None,goal=None,summary=None,can_advance=True,needs_acceptance=False)
-    monkeypatch.setattr(ui.workflow,'create',lambda *a,**kw:tmp_path)
+    panel.observations=[{'window': {'fixture': True}}]
+    def failed(*args, on_created, **kwargs):
+        on_created(tmp_path)
+        raise ComputerError('model_budget_exceeded')
+    monkeypatch.setattr(ui.workflow,'create_and_advance',failed)
     monkeypatch.setattr(ui.workflow,'load',lambda _:deepcopy(state))
-    monkeypatch.setattr(ui.workflow,'advance',lambda *a,**kw: (_ for _ in ()).throw(ComputerError('model_budget_exceeded')))
     panel.client_factory=lambda _:object()
     panel.advance();settle(root,panel)
     assert panel.session_root==tmp_path and '预算不足' in panel.status.get()
     assert str(panel.execute_button['state'])=='disabled'
+
+
+def test_new_plan_calls_single_observation_entry_without_tk(tmp_path, monkeypatch):
+    from queue import Queue
+    from types import SimpleNamespace
+    import threading
+    backend, client, result = object(), object(), object()
+    calls = []
+    def create_and_advance(instruction, windows, selected, model, *, on_created, **kwargs):
+        calls.append((instruction, windows, selected, model, kwargs))
+        on_created(tmp_path)
+        return result
+    monkeypatch.setattr(ui.workflow, 'create_and_advance', create_and_advance)
+    monkeypatch.setattr(ui.workflow, 'advance', lambda *a, **kw: pytest.fail('new session must use handoff'))
+    outputs = []
+    panel = SimpleNamespace(session_root=None, visual_context=SimpleNamespace(get=lambda: False),
+        stopped=threading.Event(), client_factory=lambda stop: client,
+        instruction='single fresh observation', observations=[{'window': {'hwnd': 10}}],
+        get_backend=lambda: backend, session_base=tmp_path/'sessions', task_base=tmp_path/'tasks',
+        messages=Queue(), start=lambda operation: outputs.append(operation()))
+    ui.WindowsStagesPanel.advance(panel)
+    assert outputs == [result] and panel.messages.get_nowait() == ('created', tmp_path, None)
+    assert len(calls) == 1 and calls[0][:4] == (
+        'single fresh observation', [{'hwnd': 10}], backend, client)
+
+
+def test_new_plan_failure_publishes_root_before_error_without_tk(tmp_path, monkeypatch):
+    from queue import Queue
+    from types import SimpleNamespace
+    import threading
+    def failed(*args, on_created, **kwargs):
+        on_created(tmp_path)
+        raise ComputerError('model_budget_exceeded')
+    monkeypatch.setattr(ui.workflow, 'create_and_advance', failed)
+    panel = SimpleNamespace(session_root=None, visual_context=SimpleNamespace(get=lambda: False),
+        stopped=threading.Event(), client_factory=lambda stop: object(), instruction='keep root',
+        observations=[{'window': {'hwnd': 10}}], get_backend=lambda: object(), session_base=tmp_path,
+        task_base=tmp_path, messages=Queue(), start=lambda operation: operation())
+    with pytest.raises(ComputerError, match='model_budget_exceeded'):
+        ui.WindowsStagesPanel.advance(panel)
+    assert panel.messages.get_nowait() == ('created', tmp_path, None)
 
 @pytest.mark.parametrize('phase,can_plan,can_run',[('pending',False,True),('paused',False,True),('unknown',False,False),('verified',True,False)])
 def test_state_buttons(panel,tmp_path,phase,can_plan,can_run):

@@ -64,6 +64,53 @@ def test_winapp_accepts_only_real_positive_target_geometry(tmp_path):
     assert access.WinappBackend.allowed(obs, c, 'select', '')
 
 
+def explorer_items_view():
+    root = dict(control(), id='root', type='Window', ancestors=[])
+    view = dict(control(), id='files', type='List', name='', automation_id='', ancestors=[])
+    parent = {key: view[key] for key in ('type', 'name', 'automation_id')}
+    item = dict(control(), id='file', name='实际文件.xlsx', ancestors=[parent])
+    navigation = dict(control(), id='navigation', name='Navigation only', type='TreeItem', ancestors=[])
+    observed = observation()
+    observed['controls'] = [root, view, item, navigation]
+    wrappers = {'files': SimpleNamespace(element_info=SimpleNamespace(class_name='UIItemsView'))}
+    return observed, wrappers
+
+
+def test_explorer_content_reports_only_visible_actual_items_without_absence_claim():
+    observed, wrappers = explorer_items_view()
+    other = dict(observed['controls'][2], id='other', name='Other list', ancestors=[])
+    hidden = dict(observed['controls'][2], id='hidden', name='Scrolled out', visible=False)
+    data = dict(observed['controls'][2], id='data', type='DataItem', name='另一个.docx')
+    observed['controls'].extend([other, hidden, data])
+    result = access._explorer_content(observed, wrappers)
+    assert result == {'status': 'visible_items_observed', 'scope': 'visible_items_only',
+        'items': [{'control_id': 'file', 'name': '实际文件.xlsx'},
+                  {'control_id': 'data', 'name': '另一个.docx'}], 'absence_proves_empty': False}
+
+
+@pytest.mark.parametrize('condition, status', [
+    ('offscreen', 'needs_window_visible'), ('truncated', 'incomplete'),
+    ('missing', 'file_list_unavailable'), ('ambiguous', 'file_list_unavailable'),
+    ('wrong_class', 'file_list_unavailable'), ('empty', 'no_visible_items')])
+def test_explorer_content_unavailable_is_never_an_empty_directory(condition, status):
+    observed, wrappers = explorer_items_view()
+    if condition == 'offscreen':
+        observed['controls'][0]['visible'] = False
+    elif condition == 'truncated':
+        observed['truncated'] = True
+    elif condition == 'missing':
+        wrappers.clear()
+    elif condition == 'ambiguous':
+        observed['controls'].append(dict(observed['controls'][1], id='duplicate'))
+    elif condition == 'wrong_class':
+        wrappers['files'].element_info.class_name = 'UnrelatedList'
+    else:
+        observed['controls'] = observed['controls'][:2]
+    result = access._explorer_content(observed, wrappers)
+    assert result['status'] == status and result['items'] == []
+    assert result['absence_proves_empty'] is False
+
+
 def test_winapp_excludes_leaf_and_unknown_expansion_state(tmp_path):
     for expanded in (None, 2, 3, True):
         c = control(bounds=[10, 20, 100, 40])
@@ -151,10 +198,27 @@ def test_absent_find_target_can_only_offer_fixed_find_command():
 
 
 def native_fixture(monkeypatch, o, wrappers):
-    monkeypatch.setitem(sys.modules, 'win32gui', SimpleNamespace())
+    monkeypatch.setitem(sys.modules, 'win32gui', SimpleNamespace(IsIconic=lambda hwnd: False))
     monkeypatch.setattr(access.uia, '_native', nullcontext)
     monkeypatch.setattr(access.uia, '_recheck', lambda window: window)
     monkeypatch.setattr(access, '_observe', lambda window, check, selector=None, **kwargs: (deepcopy(o), wrappers))
+
+
+def test_minimized_window_rejected_without_restore_or_target_dispatch(monkeypatch, tmp_path):
+    c = control()
+    o = observation(c)
+    native_fixture(monkeypatch, o, {})
+    calls = []
+    monkeypatch.setitem(sys.modules, 'win32gui', SimpleNamespace(
+        IsIconic=lambda hwnd: calls.append(('iconic', hwnd)) or True,
+        ShowWindow=lambda *args: pytest.fail('restore needs its own reviewed effect'),
+        SetForegroundWindow=lambda *args: pytest.fail('minimized input must not dispatch')))
+    request = {'op': 'act', 'window': o['window'], 'before_sha': digest(o),
+               'control': c, 'action': 'select', 'value': ''}
+    with pytest.raises(ComputerError, match='windows_window_minimized'):
+        access._perform(request, tmp_path, lambda: None, [0])
+    assert calls == [('iconic', o['window']['hwnd'])]
+    assert not (tmp_path / 'native-intent.json').exists()
 
 
 def test_changed_observation_stops_before_native_intent(monkeypatch, tmp_path):

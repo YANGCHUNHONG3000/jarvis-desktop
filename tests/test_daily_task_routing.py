@@ -63,6 +63,17 @@ def edit_call(s, answer, **kwargs):
     return call(s, answer, instruction='仅将指定副本的表头改为待确认', **kwargs)
 
 
+def test_rejected_source_order_keeps_bounded_response_and_safe_reason(setup):
+    result, client = edit_call(setup, {'route': 'office_edit', 'source_ids': ['S2', 'S1'], 'reason': 'Word and Excel'})
+    assert result['state'] == 'blocked'
+    outcomes = list((setup.session.root / 'task_routes').glob('*/outcome.json'))
+    assert len(outcomes) == 1
+    assert read_record(outcomes[0])['code'] == 'daily_route_selection_invalid'
+    response = read_record(outcomes[0].parent / 'response.json')
+    assert response['decision']['source_ids'] == ['S2', 'S1']
+    assert len(client.calls) == 1
+
+
 @pytest.mark.parametrize(('route', 'ids', 'mode'), [
     ('compare_tables', ['S1', 'S2'], 'office_bundle'),
     ('single_source', ['S2'], 'capability'),

@@ -4,6 +4,8 @@ This module does not authorize windows, invoke buttons, or verify business
 effects. The caller owns identity/input checks and durable before/after evidence.
 """
 import re
+from contextlib import contextmanager
+from contextvars import ContextVar
 
 from .computer import ComputerError
 
@@ -20,13 +22,52 @@ _DANGER = re.compile(
     re.IGNORECASE,
 )
 _SEARCH = re.compile(r'^(?:搜索|查找|搜尋|尋找|search\b|find\b)', re.IGNORECASE)
+_FIND_OPTIONS = ContextVar('reviewed_find_options', default=True)
+_FIND_CHECKBOXES = frozenset({'区分大小写(H)', '全字匹配(Y)', '区分全/半角(M)',
+                            'Match case', 'Find whole words only', 'Match entire cell contents'})
+
+
+@contextmanager
+def find_option_policy(enabled):
+    """Old persisted planning records rebuild with their original strict policy."""
+    token = _FIND_OPTIONS.set(enabled is True)
+    try:
+        yield
+    finally:
+        _FIND_OPTIONS.reset(token)
+
+
+def _find_checkbox_title(observation, control):
+    if (not _FIND_OPTIONS.get() or observation.get('application') != 'wps'
+            or control.get('type') != 'CheckBox' or control.get('name') not in _FIND_CHECKBOXES
+            or not _binary(control.get('checked'))):
+        return None
+    dialogs = observation.get('dialogs')
+    if type(dialogs) is not list or len(dialogs) != 1:
+        return None
+    dialog = dialogs[0]
+    if (type(dialog) is not dict or dialog.get('dialog_kind') != 'find'
+            or dialog.get('title') not in {'查找和替换', 'Find and Replace'}
+            or type(dialog.get('hwnd')) is not int or dialog['hwnd'] <= 0
+            or type(control.get('owner_hwnd')) is not int or control['owner_hwnd'] != dialog['hwnd']):
+        return None
+    parents = control.get('ancestors', [])
+    if type(parents) is not list:
+        return None
+    if 'ancestor' in control:
+        if type(control['ancestor']) is not dict:
+            return None
+        parents = [*parents, control['ancestor']]
+    matches = [p for p in parents if type(p) is dict and p.get('type') == 'Window'
+               and p.get('name') == dialog['title']]
+    return dialog['title'] if len(matches) == 1 and matches[0].get('automation_id', '') == '' else None
 
 
 def _binary(value):
     return type(value) in (bool, int) and value in (0, 1)
 
 
-def _safe_context(control):
+def _safe_context(control, *, find_title=None):
     parents = control.get('ancestors', [])
     if type(parents) is not list or any(type(p) is not dict for p in parents):
         return False
@@ -39,6 +80,8 @@ def _safe_context(control):
             label = item.get(key, '')
             if type(label) is not str:
                 return False
+            if key == 'name' and find_title is not None and item.get('type') == 'Window' and label == find_title:
+                continue
             words = re.sub(r'(?<=[a-z])(?=[A-Z])|[_-]', ' ', label)
             if _DANGER.search(words):
                 return False
@@ -54,7 +97,8 @@ def _ready(observation, control):
                         for d in observation.get('dialogs', []) if type(d) is dict)
             and type(control) is dict and control.get('visible') is True
             and control.get('enabled') is True and not control.get('password')
-            and not control.get('is_password') and _safe_context(control))
+            and not control.get('is_password')
+            and _safe_context(control, find_title=_find_checkbox_title(observation, control)))
 
 
 def allowed(observation, control, action, value):

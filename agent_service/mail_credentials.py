@@ -124,11 +124,11 @@ def _crypt32():
     return crypt, kernel
 
 
-def _dpapi(data, *, protect):
+def _dpapi(data, *, protect, entropy_bytes=_ENTROPY):
     _windows_only()
     crypt, kernel = _crypt32()
     source, source_buffer = _blob(data)
-    entropy, entropy_buffer = _blob(_ENTROPY)
+    entropy, entropy_buffer = _blob(entropy_bytes)
     output = _DataBlob()
     try:
         if protect:

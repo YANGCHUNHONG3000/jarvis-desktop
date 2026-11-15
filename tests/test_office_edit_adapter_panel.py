@@ -264,6 +264,7 @@ def test_resume_button_preserves_lineage_across_paused_trial(draft_recovery, mon
     monkeypatch.setattr(panel.adapter, 'status', lambda *a: state(0))
     monkeypatch.setattr(panel.adapter, 'ensure_candidate', lambda *a, **k: state(0))
     monkeypatch.setattr(panel.adapter, 'reconcile', lambda *a: None)
+    monkeypatch.setattr(panel.adapter, '_fresh', lambda value: None)  # This fixture tests draft lineage, not TTL.
     sibling = deepcopy(child)
     sibling['prepared_at'] = 2
     sibling['sha256'] = digest({k: v for k, v in sibling.items() if k != 'sha256'})
@@ -320,3 +321,129 @@ def test_resume_button_preserves_lineage_across_paused_trial(draft_recovery, mon
     DeferredThread.finish()
     p.poll()
     assert p.text.get('1.0', 'end-1c') == '' and seen == [ticket]
+
+
+@pytest.fixture
+def origin_case(tmp_path, monkeypatch):
+    from test_office_edit_adapter import setup_plan
+    from agent_service.computer import read_record
+    session, origin = setup_plan(tmp_path, both=True)
+    store = tmp_path / 'adapters'
+    candidate = panel.adapter.ensure_candidate(store, session, origin, proposer='author')['candidate']
+    root = store / candidate
+    monkeypatch.setattr(panel.adapter, 'DEFAULT_STORE', store)
+    monkeypatch.setattr(panel.adapter, 'current_candidate', lambda: candidate)
+    current = state(); current.update(candidate=candidate, reviewed=False)
+    monkeypatch.setattr(panel.adapter, 'status', lambda *args: current)
+    return session, origin, root, candidate, read_record(root / 'proposal.json')
+
+
+def test_new_proposal_records_explicit_session_and_recovers_across_restart(origin_case):
+    session, plan_value, root, candidate, proposal = origin_case
+    assert proposal['origin_session_root'] == str(session.root)
+    recovered, found = panel._unstarted_origin(root, candidate, None)
+    assert recovered.root == session.root and found == plan_value
+
+
+def test_legacy_proposal_only_uses_supplied_current_session(origin_case, tmp_path):
+    import json
+    from test_office_edit_adapter import setup_plan
+    session, plan_value, root, candidate, proposal = origin_case
+    proposal.pop('origin_session_root')
+    (root/'proposal.json').write_text(json.dumps(proposal), encoding='utf-8')
+    same, found = panel._unstarted_origin(root, candidate, session)
+    assert same is session and found == plan_value
+    other_path = tmp_path / 'other'
+    other_path.mkdir()
+    other, _ = setup_plan(other_path)
+    with pytest.raises((OSError, ValueError)):
+        panel._unstarted_origin(root, candidate, other)
+    with pytest.raises(ValueError, match='original_session_required'):
+        panel._unstarted_origin(root, candidate, None)
+
+
+def test_unstarted_proposal_rejects_already_started_or_changed_plan(origin_case):
+    import json
+    session, original, root, candidate, proposal = origin_case
+    plan_path = session.root / 'goals' / (original['sha256'] + '.json')
+    changed = dict(original, instruction='changed after authorization')
+    plan_path.write_text(json.dumps(changed), encoding='utf-8')
+    with pytest.raises(ValueError, match='plan_changed'):
+        panel._unstarted_origin(root, candidate, None)
+    plan_path.write_text(json.dumps(original), encoding='utf-8')
+    (session.root / 'goals' / (original['sha256'] + '.run')).mkdir()
+    with pytest.raises(ValueError, match='plan_already_started'):
+        panel._unstarted_origin(root, candidate, None)
+
+
+def test_invalid_proposal_session_path_does_not_guess(origin_case):
+    import json
+    session, _, root, candidate, proposal = origin_case
+    proposal['origin_session_root'] = 'relative/elsewhere'
+    (root / 'proposal.json').write_text(json.dumps(proposal), encoding='utf-8')
+    with pytest.raises(ValueError, match='proposal_changed'):
+        panel._unstarted_origin(root, candidate, session)
+
+
+def test_expired_trial_keeps_preview_and_never_starts_worker(origin_case, monkeypatch):
+    import tkinter
+    from tkinter import ttk
+    session, origin, root, candidate, _ = origin_case
+    buttons, calls, messages = [], [], []
+    class Widget:
+        def __init__(self, *args, **kw):
+            if 'command' in kw: buttons.append(kw)
+        def title(self, *args): pass
+        def pack(self, **kw): pass
+        def destroy(self): calls.append('destroy')
+    monkeypatch.setattr(tkinter, 'Toplevel', Widget)
+    monkeypatch.setattr(ttk, 'Label', Widget)
+    monkeypatch.setattr(ttk, 'Button', Widget)
+    monkeypatch.setattr(panel.adapter, 'ensure_candidate', lambda *args, **kw: state())
+    monkeypatch.setattr(panel.adapter.time, 'time', lambda: origin['prepared_at'] + 121)
+    parent = SimpleNamespace(running=False, closed=False, external_busy=lambda:False,
+        root=object(), session=session, plan=origin, status=SimpleNamespace(set=messages.append),
+        pause_each_step=SimpleNamespace(get=lambda:False), start=lambda *args:calls.append('start'))
+    panel.open_panel(parent)
+    next(b for b in buttons if b['text']=='批准当前差异并试运行')['command']()
+    assert parent.plan is origin and not calls
+    assert '刷新原差异预览' in messages[-1]
+    assert not (root / 'trial-intent.json').exists()
+    assert not (session.root / 'goals' / (origin['sha256'] + '.run')).exists()
+
+
+def test_historical_no_intent_reopens_only_bound_plan_for_refresh(origin_case, monkeypatch):
+    import tkinter
+    from tkinter import ttk
+    session, origin, root, candidate, _ = origin_case
+    buttons, messages = [], []
+    class Widget:
+        def __init__(self, *args, **kw):
+            if 'command' in kw: buttons.append(kw)
+        def title(self, *args): pass
+        def pack(self, **kw): pass
+        def destroy(self): pass
+    monkeypatch.setattr(tkinter, 'Toplevel', Widget)
+    monkeypatch.setattr(ttk, 'Label', Widget)
+    monkeypatch.setattr(ttk, 'Button', Widget)
+    parent = SimpleNamespace(running=False, closed=False, external_busy=lambda:False,
+        root=object(), session=None, plan=None, host=None, status=SimpleNamespace(set=messages.append))
+    panel.open_panel(parent)
+    assert parent.session.root == session.root and parent.plan is None
+    assert any(b['text']=='刷新原差异预览（不调用模型）' for b in buttons)
+    assert not (root / 'trial-intent.json').exists()
+
+
+def test_explicit_proposal_wrong_session_cannot_reuse_copied_plan(origin_case, tmp_path):
+    import json
+    from agent_service.computer import write_new
+    from test_office_edit_adapter import setup_plan
+    session, original, root, candidate, proposal = origin_case
+    other_path = tmp_path / 'other-explicit'
+    other_path.mkdir()
+    other, _ = setup_plan(other_path)
+    write_new(other.root / 'goals' / (original['sha256'] + '.json'), original)
+    proposal['origin_session_root'] = str(other.root)
+    (root / 'proposal.json').write_text(json.dumps(proposal), encoding='utf-8')
+    with pytest.raises(ValueError, match='source_invalid'):
+        panel._unstarted_origin(root, candidate, None)

@@ -1,0 +1,22 @@
+smart_turn_features.py is an unchanged copy of Pipecat's _whisper_features.py.
+Source: https://github.com/pipecat-ai/pipecat/blob/9f62f9b5048da41d0588697fe13848d4746ec750/src/pipecat/audio/turn/smart_turn/_whisper_features.py
+Git blob: 05929340384a7f07c39d43b2f1ff22f65ce879e2
+Copyright (c) 2024-2026, Daily. BSD 2-Clause; see PIPECAT-LICENSE.
+It includes portions derived from Hugging Face Transformers (Apache-2.0);
+the original copyright and attribution are retained in its header.
+See APACHE-LICENSE for the full Apache License, Version 2.0.
+The Smart Turn model weights are separately downloaded, BSD-2-Clause;
+https://huggingface.co/pipecat-ai/smart-turn-v3
+
+voice_avatar.py adapts the transparent Tk window and drag interaction pattern
+from xiaoshuxiaofu/WorkBuddy-pet (MIT), scripts/desktop_pet.py.
+Source: https://github.com/xiaoshuxiaofu/WorkBuddy-pet
+Copyright (c) 2026. See WORKBUDDY-PET-LICENSE.
+Only the local presentation pattern is adapted; no upstream global monitoring,
+WorkBuddy hooks or unrelated pet artwork is included.
+Sherpa-onnx / sherpa-onnx-core 2.0.1, Apache License 2.0.
+https://github.com/k2-fsa/sherpa-onnx
+Used as an installed CPU keyword-spotting dependency. See APACHE-LICENSE and wheel notices.
+Chinese WenetSpeech 3.3M keyword model: publisher pkufool, Apache License 2.0.
+Publisher model card and pinned byte manifest: assets/voice_wake/.
+https://modelscope.cn/models/pkufool/sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01

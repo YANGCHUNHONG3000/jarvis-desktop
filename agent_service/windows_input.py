@@ -14,8 +14,9 @@ _VK_CONTROL, _VK_F, _VK_O = 0x11, 0x46, 0x4F
 _CHORD = ((_VK_CONTROL, False), (_VK_F, False), (_VK_F, True), (_VK_CONTROL, True))
 _OPEN_CHORD = ((_VK_CONTROL, False), (_VK_O, False), (_VK_O, True), (_VK_CONTROL, True))
 _CLOSE_CHORD = ((_VK_CONTROL, False), (0x57, False), (0x57, True), (_VK_CONTROL, True))
+_PASTE_CHORD = ((_VK_CONTROL, False), (0x56, False), (0x56, True), (_VK_CONTROL, True))
 _CONFLICT_KEYS = (_VK_CONTROL, 0xA2, 0xA3, 0x10, 0xA0, 0xA1, 0x12, 0xA4, 0xA5,
-                  0x5B, 0x5C, _VK_F, _VK_O, 0x57)
+                  0x5B, 0x5C, _VK_F, _VK_O, 0x57, 0x56)
 
 
 def _api():
@@ -224,8 +225,14 @@ def send_close(hwnd, *, check, owns=lambda other: False, should_stop=lambda: Fal
     return _send_fixed(hwnd, _CLOSE_CHORD, check=check, owns=owns, should_stop=should_stop, timeout=timeout)
 
 
+def send_paste(hwnd, *, check, should_stop=lambda: False, timeout=1.0):
+    """Paste once; caller must bind the exact empty editor and clipboard bytes."""
+    return _send_fixed(hwnd, _PASTE_CHORD, check=check, owns=lambda other: False,
+                       should_stop=should_stop, timeout=timeout)
+
+
 def _send_fixed(hwnd, chord, *, check, owns, should_stop, timeout):
-    if (chord not in (_CHORD, _OPEN_CHORD, _CLOSE_CHORD) or type(hwnd) is not int or hwnd <= 0
+    if (chord not in (_CHORD, _OPEN_CHORD, _CLOSE_CHORD, _PASTE_CHORD) or type(hwnd) is not int or hwnd <= 0
             or not callable(check) or not callable(owns) or not callable(should_stop)
             or type(timeout) not in (int, float) or not 0 < timeout <= 2):
         raise ComputerError('windows_input_invalid')

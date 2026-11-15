@@ -97,6 +97,9 @@ def _verified(artifact_path, expected_sha256, base):
 
 def prepare_artifact_source(artifact_path, expected_sha256, base) -> dict:
     """Select a local Office artifact only after current history evidence agrees."""
+    if isinstance(artifact_path, (str, Path)) and Path(artifact_path).name in {'native-output.docx','native-output.xlsx'}:
+        from .office_action_source import lookup
+        return lookup(artifact_path, expected_sha256)
     if isinstance(artifact_path, (str, Path)) and Path(artifact_path).name in {'edited-document.docx','edited-spreadsheet.xlsx'}:
         from .edited_artifact_source import prepare_reference
         return prepare_reference(artifact_path, expected_sha256, base)
@@ -119,6 +122,9 @@ def require_external_source_file(source_path, base) -> Path:
     managed_layout = managed_layout or (resolved.name in {'edited-document.docx','edited-spreadsheet.xlsx'}
                       and len(parents) >= 2 and parents[0].name == 'edit'
                       and _TASK.fullmatch(parents[1].name))
+    managed_layout = managed_layout or (resolved.name.casefold() in {'native-output.docx', 'native-output.xlsx'}
+                      and len(parents) >= 2 and re.fullmatch(r'step-[0-9]{2}', parents[0].name.casefold())
+                      and re.fullmatch(r'office-batch-[0-9a-f]{32}', parents[1].name.casefold()))
     if resolved.is_relative_to(Path(base).resolve()) or managed_layout:
         raise ArtifactSourceError("source_generated_requires_reference")
     return path

@@ -10,6 +10,18 @@ def is_edit_plan(plan):
 
 
 def describe_state(state):
+    if state.get('mode') == 'stable':
+        reasons = {'failure': '历史执行失败；须完成修复审查，原任务仅可安全恢复',
+                   'pending': '有未完成或作用未明的任务，请先核验原任务',
+                   'release_not_approved': '等待测试与独立审查后的正式发布'}
+        readiness = ('可以执行新任务' if state.get('can_execute') else
+                     '已暂停新任务：' + reasons.get(state.get('blocked_reason'), '资格证据需重新核验'))
+        heading = '正式启用' if state.get('reviewed') else '正式资格待批准'
+        qualification = ('已复核离线测试、独立审查和既有原生试运行；不再限制累计使用次数。'
+                         if state.get('reviewed') else '已引用既有原生试运行；当前资格仍须完成测试、独立审查和发布。')
+        return (f'保留格式的 Word/Excel 编辑适配器 · {heading}\n{qualification}\n'
+                f"已记录 {state['used']} 次正式任务；{readiness}\n"
+                '每次仍需批准差异、保留原文件并核验格式和公式；失败停用新任务，原任务仅安全续跑。')
     return ('保留格式的 Word/Excel 编辑适配器\n'
             f"离线检查：{'通过' if state['offline'] else '待执行'}；独立审查：{'通过' if state['reviewed'] else '待维护者审查'}\n"
             f"实机试运行：{'通过' if state['trial_passed'] else '待完成'}；可用次数：{state['remaining']}\n"
@@ -68,6 +80,37 @@ def _continued_instruction(session, plan, binding):
             'ticket': dict(binding['ticket'])}
 
 
+def _unstarted_origin(candidate_root, candidate, session, *, host=None):
+    """Recover the explicit proposal's authenticated origin, without dispatch."""
+    from pathlib import Path
+    from .computer import ComputerSession, read_record, safe_root
+    proposal = read_record(candidate_root / 'proposal.json')
+    if (type(proposal) is not dict or set(proposal) not in (
+            {'candidate', 'proposer', 'origin_plan_sha256'},
+            {'candidate', 'proposer', 'origin_plan_sha256', 'origin_session_root'})
+            or proposal['candidate'] != candidate
+            or type(proposal['origin_plan_sha256']) is not str
+            or re.fullmatch(r'[0-9a-f]{64}', proposal['origin_plan_sha256']) is None):
+        raise ValueError('edit_adapter_proposal_changed')
+    if 'origin_session_root' in proposal:
+        value = proposal['origin_session_root']
+        if type(value) is not str or not Path(value).is_absolute() or str(safe_root(value)) != value:
+            raise ValueError('edit_adapter_proposal_changed')
+        session = ComputerSession(value, host=host)
+    if session is None or getattr(session, 'root', None) is None:
+        raise ValueError('edit_adapter_original_session_required')
+    goals = safe_root(session.root / 'goals')
+    key = proposal['origin_plan_sha256']
+    run = goals / (key + '.run')
+    if run.exists() or run.is_symlink() or (hasattr(run, 'is_junction') and run.is_junction()):
+        raise ValueError('edit_adapter_plan_already_started')
+    original = read_record(goals / (key + '.json'))
+    adapter._plan(session, original)
+    if original.get('sha256') != key:
+        raise ValueError('edit_adapter_plan_changed')
+    return session, original
+
+
 def open_panel(parent):
     from tkinter import Toplevel, ttk
     if parent.running or parent.external_busy() or parent.closed:
@@ -91,10 +134,15 @@ def open_panel(parent):
                 root=adapter.DEFAULT_STORE/state['candidate']
                 intents=sorted((p for p in root.iterdir() if re.fullmatch(r'active-[1-9][0-9]*-intent\.json',p.name)),
                                key=lambda p:int(p.name.split('-')[1]))
-                intent=read_record(intents[-1] if intents else root/'trial-intent.json')
-                session=ComputerSession(intent['session_root'],host=parent.host)
-                plan=read_record(session.root/'goals'/(intent['plan_sha256']+'.json'))
-                parent.session=session
+                trial_intent = root/'trial-intent.json'
+                if intents or trial_intent.exists():
+                    intent=read_record(intents[-1] if intents else trial_intent)
+                    session=ComputerSession(intent['session_root'],host=parent.host)
+                    plan=read_record(session.root/'goals'/(intent['plan_sha256']+'.json'))
+                    parent.session=session
+                else:
+                    session, plan = _unstarted_origin(root, current, session, host=parent.host)
+                    parent.session = session
     except (OSError,ValueError,KeyError) as exc:
         parent.status.set('编辑适配器未就绪：'+str(exc))
         return
@@ -142,9 +190,15 @@ def open_panel(parent):
     def execute_trial():
         if not current_preview():
             return
+        try:
+            adapter._fresh(plan)
+        except adapter.AdapterError:
+            parent.status.set('差异预览已过期；请点击“刷新原差异预览（不调用模型）”，再核对并批准。')
+            return
         pause = bool(parent.pause_each_step.get())
         capture_instruction(parent, session, plan, opened_instruction_ticket)
-        run('execute', lambda: adapter.trial(adapter.DEFAULT_STORE,candidate,session,plan,
+        runner = adapter.execute if state.get('mode') == 'stable' else adapter.trial
+        run('execute', lambda: runner(adapter.DEFAULT_STORE,candidate,session,plan,
             approval=plan['sha256'],stop=parent.stopped.is_set,
             progress=lambda p: parent.messages.put(('progress',p,None)),
             pause_after_step=lambda:pause)['outcome'], opened_instruction_ticket)
@@ -201,6 +255,13 @@ def open_panel(parent):
         ('成功后扩至总计 3 次',lambda:run('edit_adapter_state',lambda:adapter.activate(adapter.DEFAULT_STORE,candidate,runs=3))),
         ('刷新原差异预览（不调用模型）',refresh_preview),
     ]
+    if state.get('mode') == 'stable':
+        actions = [
+            ('重新核验正式资格', lambda: run('edit_adapter_state', lambda: adapter.status(adapter.DEFAULT_STORE, candidate))),
+            ('批准当前差异并执行', execute_trial),
+            ('预览未完成步骤', resume_preview),
+            ('刷新原差异预览（不调用模型）', refresh_preview),
+        ]
     if is_edit_plan(plan) and 'recovery' in plan and adapter.owns_recovery(adapter.DEFAULT_STORE,session,plan) is None:
         actions = [
             ('生成历史编辑接管审阅请求',lambda:run('propose',adoption_request)),

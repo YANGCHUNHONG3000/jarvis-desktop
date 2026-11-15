@@ -1,0 +1,31 @@
+# JARVIS Voice — Dependencies
+# tzdata: Windows 无系统 IANA 时区库，zoneinfo 需要它（runtime/validation 均用 time_parser）
+tzdata>=2024.1
+faster-whisper>=1.1.0
+edge-tts>=6.0.0
+sounddevice>=0.4.6
+numpy>=1.24.0
+httpx>=0.27.0
+soundfile>=0.12.0
+
+# ── Production Runtime (run_with_speaker.py) 完整依赖树 ──
+# Day 0 (2026-08-02) 从干净克隆实测得出：以下为生产入口启动所必需，
+# 之前缺失导致 clean clone 按 README 装完后无法启动（BF-001）。
+# 其余为直接或传递依赖，一并显式声明，避免逐个缺包重试。
+
+# 声纹验证 (asr/speaker_verify.py → modelscope CAM++)
+modelscope>=1.39.0
+addict>=2.4.0
+datasets>=5.0.0
+# modelscope → torch（CPU 版 2GB；如需 GPU 自行换对应 wheel）
+torch>=2.0.0
+# modelscope → pipeline_inputs
+pillow>=12.0.0
+# ASR (asr/sensevoice.py → funasr)
+funasr>=1.4.0
+torchaudio>=2.0.0
+# 打断人声确认（ONNX 模型随包分发，不依赖在线下载）
+silero-vad>=6.2.1
+# modelscope → fileio → jsonplus / sortedcontainers
+simplejson>=4.0.0
+sortedcontainers>=2.4.0

@@ -1,0 +1,12 @@
+# Headphone companion. No CAM++, ModelScope, Whisper or local emotion model.
+-r requirements-voice-cloud.txt
+numpy==2.4.6
+onnxruntime==1.27.0
+silero-vad==6.2.1
+pywebrtc-audio==0.1.0
+torch==2.4.1
+torchaudio==2.4.1
+Pillow==11.3.0
+sherpa-onnx==2.0.1
+sherpa-onnx-core==2.0.1
+# ONNX sessions explicitly use CPUExecutionProvider; no GPU is required.

@@ -34,7 +34,7 @@ def same_document(first, second):
     return identity(first) == identity(second)
 
 
-def _proof(document, window):
+def _proof(document, window, *, allow_find=False):
     proof = document.get('native_proof')
     if type(proof) is not dict or set(proof) != {'root', 'request_sha256', 'outcome_sha256'}:
         raise ComputerError('windows_visual_document_proof_required')
@@ -44,7 +44,10 @@ def _proof(document, window):
     if (sha256(request_path.read_bytes()).hexdigest() != proof['request_sha256']
             or sha256(outcome_path.read_bytes()).hexdigest() != proof['outcome_sha256']
             or type(request) is not dict or request.get('op') != 'visual_document_identity'
-            or set(request) not in ({'op', 'window'}, {'op', 'window', 'input_epoch'})
+            or set(request) not in ({'op', 'window'}, {'op', 'window', 'input_epoch'},
+                *([{'op', 'window', 'allow_find'}, {'op', 'window', 'input_epoch', 'allow_find'}]
+                  if allow_find else []))
+            or ('allow_find' in request and request['allow_find'] is not True)
             or type(outcome) is not dict or outcome.get('ok') is not True
             or set(outcome) not in ({'ok', 'document'}, {'ok', 'document', 'input_epoch'})
             or outcome.get('document') != identity(document)):
@@ -55,7 +58,7 @@ def _proof(document, window):
         raise ComputerError('windows_visual_document_proof_window_changed')
 
 
-def verify(document, *, window=None, require_native=True):
+def verify(document, *, window=None, require_native=True, allow_find=False):
     """Verify persisted identity and present bytes, without observing any UI."""
     keys = {'schema', 'path', 'sha256', 'size', 'format', 'application', 'registered_app', 'read_only', 'saved'}
     if (type(document) is not dict or set(document) - {'native_proof'} != keys or document['schema'] != 1
@@ -71,11 +74,11 @@ def verify(document, *, window=None, require_native=True):
     if _file(document['path']) != {key: document[key] for key in ('path', 'sha256', 'size')}:
         raise ComputerError('windows_visual_document_changed')
     if require_native or 'native_proof' in document:
-        _proof(document, window)
+        _proof(document, window, allow_find=allow_find)
     return document
 
 
-def capture(window, check):
+def capture(window, check, *, allow_find=False):
     """Discover a path through existing ROT objects; attest its visible active tab."""
     from . import computer_uia as uia, windows_access as access
     from . import windows_workbook_binding as books
@@ -83,8 +86,13 @@ def capture(window, check):
     fresh = uia._recheck(window)
     if access._kind(fresh) != 'wps' or fresh['title'] != window['title']:
         raise ComputerError('windows_visual_document_identity_unavailable')
-    observation, _ = access._observe(window, check)
-    if observation.get('blocked_reason') or observation.get('dialogs') or observation.get('truncated'):
+    observation, _ = (access._observe(window, check, winapp_find=True) if allow_find
+                      else access._observe(window, check))
+    dialogs = observation.get('dialogs', [])
+    permitted_find = (allow_find and len(dialogs) == 1
+                      and dialogs[0].get('dialog_kind') == 'find'
+                      and dialogs[0].get('title') in access.FIND_NAMES | {'查找', 'Find'})
+    if observation.get('blocked_reason') or (dialogs and not permitted_find) or observation.get('truncated'):
         raise ComputerError('windows_visual_document_identity_unavailable')
     paths = set()
     for kind in ('docx', 'xlsx'):

@@ -1,5 +1,34 @@
 # Public snapshot checks
 
+## 2026-11-14 desktop and complete voice source update
+
+This update exports a fixed committed source snapshot, not in-progress working
+files. It adds complete current voice implementation, isolated setup, managed
+memory, local wake, web/image opt-ins, startup/avatar, diagnostic export, and
+guarded DSH/Office/Windows integrations. Private history, credentials,
+recordings, conversations, memory databases, captured documents and downloaded
+runtimes/model weights are absent. The public default art is original MIT
+geometric artwork, compatible with the six-frame and startup contracts.
+
+On this exported tree, 73 focused offline tests passed and 2 existing cases
+skipped. Deterministic smoke processed 2/2 turns; all 5 invariants passed, with
+zero network, credentials or audio devices. The voice builder produced a
+114-file bundle (plus its bundle manifest) using only this public tree. These are source/packaging checks,
+not a fresh-machine install, real cloud activation or microphone acceptance.
+
+DSH's legacy native restart failure 0xC0000409 is not claimed fixed. A separate
+zero-cloud diagnostic passed two real read-only snapshots; scripted model
+replies do not prove autonomous paid-model task acceptance. A lossless
+projection reduced bytes on an old request corpus by 23.0867%; this is not a
+measured billed-token reduction. Private receipts and local qualifications
+are not published as reusable execution permission.
+
+The voice stress acceptance used synthetic file audio and real output timing;
+it does not validate every microphone, accent or subjective hearing quality.
+Users supply their own credentials and consent. Complete voice/desktop
+unification, arbitrary software control, robots and smart glasses remain in
+development or planned. The dated desktop notes below are historical context.
+
 ## November 8, 2026 source update
 
 Source baseline: `c95715cc00d67a9c9d5fb7f2d01bb2c4719e9e3c`. The selected
@@ -138,3 +167,7 @@ are not included. This snapshot does not copy the previous repository history.
 
 Next release priorities: fresh-machine onboarding, broader compatibility checks,
 and exposing the verified cross-site follow-up entry in the main GUI.
+
+The legacy provider protocol demo is excluded pending redistribution permission; the current SSE companion remains included. Public setup does not ship pre-enabled wake settings or any audio cache.
+
+The optional legacy provider now loads its external protocol dependency only when that provider is constructed. Missing dependencies fail before starting its loop or network; deterministic smoke and the SSE companion do not require the sample. This release-specific import-boundary fix does not change private frozen Runtime files.

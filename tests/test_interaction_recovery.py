@@ -11,8 +11,8 @@ from agent_service.computer import ComputerError, ComputerSession, read_record
 from test_computer_interaction import ctx, prepare, run, CurrentChoiceClient
 
 
-def partial(ctx):
-    plan = prepare(ctx, browser=None)
+def partial(ctx, *, kinds=('document', 'spreadsheet')):
+    plan = prepare(ctx, browser=None, kinds=kinds)
     def edit(spec, output, source_root, **options):
         value = ctx['execute'](spec, output, source_root, **options)
         ctx['stopped'][0] = True
@@ -21,6 +21,62 @@ def partial(ctx):
     ctx['stopped'][0] = False
     assert result['code'] == 'goal_cancelled' and len(result['artifacts']) == 1
     return plan, result
+
+
+@pytest.mark.parametrize('first,short_name', [('document', False), ('document', True),
+                                            ('spreadsheet', False)])
+def test_exact_owner_names_leave_bound_evidence_and_remaining_work_unchanged(ctx, first, short_name):
+    kinds = ('document', 'spreadsheet') if first == 'document' else ('spreadsheet', 'document')
+    _, prior = partial(ctx, kinds=kinds)
+    artifact = Path(prior['artifacts'][0]['path'])
+    before = recovery._inspect(ctx['session'], prior['run'])['evidence_sha256']
+    plan = recovery.prepare(ctx['session'], prior['run'])['plan']
+    owner = artifact.with_name('~$' + (artifact.name[2:] if short_name else artifact.name))
+    owner.write_bytes(b'owner' + b'\0' * 157)
+    assert recovery._inspect(ctx['session'], prior['run'])['evidence_sha256'] == before
+    result = run(ctx, plan)
+    assert result['ok'] and result['actions'] == 1
+    assert [item['kind'] for item in ctx['calls']] == list(kinds)
+    assert prior['artifacts'][0] in result['artifacts']
+    assert owner.read_bytes() == b'owner' + b'\0' * 157
+
+
+@pytest.mark.parametrize('name', ['~$other.docx', '~$dited-document.docx',
+                                 '~$ted-document.docx', '~$ited-document.docx.bak',
+                                 'nested/~$ited-document.docx'])
+def test_similar_or_nested_owner_names_remain_bound_evidence(ctx, name):
+    _, prior = partial(ctx)
+    plan = recovery.prepare(ctx['session'], prior['run'])['plan']
+    artifact = Path(prior['artifacts'][0]['path'])
+    other = artifact.parent / name
+    other.parent.mkdir(exist_ok=True)
+    other.write_bytes(b'unrecognized file')
+    with pytest.raises(ValueError):
+        run(ctx, plan)
+    assert len(ctx['calls']) == 1
+
+
+def test_excel_truncated_owner_name_is_not_a_word_owner_alias(ctx):
+    _, prior = partial(ctx, kinds=('spreadsheet', 'document'))
+    plan = recovery.prepare(ctx['session'], prior['run'])['plan']
+    artifact = Path(prior['artifacts'][0]['path'])
+    artifact.with_name('~$' + artifact.name[2:]).write_bytes(b'not an allowed Excel owner')
+    with pytest.raises(ValueError):
+        run(ctx, plan)
+    assert len(ctx['calls']) == 1
+
+
+@pytest.mark.parametrize('target', ['artifact', 'receipt'])
+def test_word_owner_compatibility_does_not_hide_artifact_or_receipt_changes(ctx, target):
+    _, prior = partial(ctx)
+    plan = recovery.prepare(ctx['session'], prior['run'])['plan']
+    artifact = Path(prior['artifacts'][0]['path'])
+    artifact.with_name('~$' + artifact.name[2:]).write_bytes(b'owner' + b'\0' * 157)
+    changed = artifact if target == 'artifact' else artifact.parent / 'native-edit-receipt.json'
+    changed.write_bytes(changed.read_bytes() + b' ')
+    with pytest.raises(ValueError):
+        run(ctx, plan)
+    assert len(ctx['calls']) == 1
 
 
 def test_fresh_approved_same_session_continuation_never_replays_completed_edit(ctx):

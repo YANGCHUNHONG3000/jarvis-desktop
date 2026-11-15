@@ -35,7 +35,11 @@ _SOURCES = ("office_edit.py", "office_edit_host.py", "office_intent.py", "office
             "windows_located_edit.py", "located_edit_workflow.py", "located_edit_panel.py",
             "windows_content_query.py", "windows_task.py", "windows_handoff.py",
             "windows_content_find.py", "windows_file_dialog.py", "windows_workbook_model.py",
-            "windows_document_copy.py", "office_edit_recheck.py")
+            "windows_document_copy.py", "office_edit_recheck.py",
+            "office_action_source.py", "office_action_batch.py", "office_action_native.py",
+            "office_action_recheck.py", "office_action_recheck_host.py", "office_action_host.py",
+            "office_action_guard.py", "office_action_edit_handoff.py", "office_action_panel.py",
+            "daily_task_routing.py", "capability_source_choice.py")
 
 
 def implementation_sha256():
@@ -121,7 +125,8 @@ def ensure_candidate(store, session, plan, *, proposer):
             root.mkdir()
             write_new(root / "candidate.json", manifest)
             write_new(root / "proposal.json", {"candidate": key, "proposer": proposer.strip(),
-                                                  "origin_plan_sha256": plan["sha256"]})
+                                                  "origin_plan_sha256": plan["sha256"],
+                                                  "origin_session_root": str(safe_root(session.root))})
     return status(base, key)
 
 
@@ -180,6 +185,9 @@ def offline(store, candidate):
     base = _store(store)
     with workflow._owner(base):
         root = _candidate(base, candidate)
+        from . import office_stable_release as stable
+        if stable.is_stable(root):
+            raise AdapterError("edit_adapter_stable_qualification_managed")
         path = root / "offline.json"
         if path.exists():
             return read_record(path)
@@ -193,6 +201,9 @@ def record_review(store, candidate, *, reviewer, note):
     base = _store(store)
     with workflow._owner(base):
         root = _candidate(base, candidate)
+        from . import office_stable_release as stable
+        if stable.is_stable(root):
+            raise AdapterError("edit_adapter_stable_qualification_managed")
         proposal = read_record(root / "proposal.json")
         if (not (root / "offline.json").exists() or type(reviewer) is not str
                 or not reviewer.strip() or reviewer.strip() == proposal["proposer"]
@@ -211,6 +222,10 @@ def record_review(store, candidate, *, reviewer, note):
 
 
 def _gates(root):
+    from . import office_stable_release as stable
+    if stable.is_stable(root):
+        stable.validate(root)
+        return
     offline_record = read_record(root / "offline.json")
     review = read_record(root / "review.json")
     proposal = read_record(root / "proposal.json")
@@ -384,6 +399,9 @@ def reconcile(store, candidate):
                 changed += _reconcile_stage(root, prefix, intent)
         _trial_stage(root)
         _active_records(root)
+        from . import office_stable_release as stable
+        if stable.is_stable(root):
+            stable.latch_failure(root)
         return {"candidate": candidate, "records_finalized": changed}
 
 
@@ -475,9 +493,12 @@ def prepare_adoption(store, candidate, session, plan, *, proposer):
         limit = _activation_limit(root)
         _trial_stage(root)
         active = _active_records(root)
+        from . import office_stable_release as stable
+        if stable.is_stable(root):
+            stable.require_ready(root, active)
         if any(item["pending"] for item in active):
             raise AdapterError("edit_adapter_active_pending")
-        if len(active) >= limit:
+        if limit is not None and len(active) >= limit:
             raise AdapterError("edit_adapter_limit_reached")
         _adoption_duplicate(base, session, origin["sha256"])
         request = {"schema": 1, "candidate": candidate, "session_root": str(session.root),
@@ -629,9 +650,12 @@ def adopt(store, candidate, session, plan, request_id):
             raise AdapterError("edit_adapter_adoption_changed")
         limit = _activation_limit(root)
         active = _active_records(root)
+        from . import office_stable_release as stable
+        if stable.is_stable(root):
+            stable.require_ready(root, active)
         if any(item["pending"] for item in active):
             raise AdapterError("edit_adapter_active_pending")
-        if len(active) >= limit:
+        if limit is not None and len(active) >= limit:
             raise AdapterError("edit_adapter_limit_reached")
         _adoption_duplicate(base, session, origin["sha256"])
         n = len(active) + 1
@@ -655,6 +679,10 @@ def _trial_stage(root):
 
 
 def _activation_limit(root):
+    from . import office_stable_release as stable
+    if stable.is_stable(root):
+        stable.validate(root)
+        return None
     stage = _trial_stage(root)
     if stage is None or not stage["complete"]:
         raise AdapterError("edit_adapter_trial_required")
@@ -771,6 +799,9 @@ def trial(store, candidate, session, plan, *, approval, stop=lambda: False,
     base = _store(store)
     with workflow._owner(base):
         root = _candidate(base, candidate)
+        from . import office_stable_release as stable
+        if stable.is_stable(root):
+            raise AdapterError("edit_adapter_stable_qualification_managed")
         _gates(root)
         if _trial_stage(root) is not None:
             raise AdapterError("edit_adapter_trial_already_started")
@@ -829,7 +860,8 @@ def prepare_resume(store, candidate, session, *, active_index=None):
     _trial_stage(root)
     active = _active_records(root)
     if active_index is None:
-        if (root / "trial-proof.json").exists():
+        from . import office_stable_release as stable
+        if stable.is_stable(root) or (root / "trial-proof.json").exists():
             pending = [item["index"] for item in active if item["pending"]]
             if not pending:
                 raise AdapterError("edit_adapter_resume_unavailable")
@@ -872,6 +904,9 @@ def resume(store, candidate, session, plan, *, approval, stop=lambda: False,
         write_new(root / f"{prefix}-resume-{n}-result.json", {"outcome": outcome, "proof": proof})
         if proof is not None:
             write_new(root / (prefix + "-proof.json"), proof)
+        from . import office_stable_release as stable
+        if stable.is_stable(root):
+            stable.latch_failure(root)
         return {"outcome": outcome, "proof": proof}
 
 
@@ -881,6 +916,9 @@ def activate(store, candidate, *, runs=1):
     base = _store(store)
     with workflow._owner(base):
         root = _candidate(base, candidate)
+        from . import office_stable_release as stable
+        if stable.is_stable(root):
+            raise AdapterError("edit_adapter_stable_qualification_managed")
         _gates(root)
         if not (root / "trial-proof.json").exists():
             raise AdapterError("edit_adapter_trial_required")
@@ -909,16 +947,20 @@ def execute(store, candidate, session, plan, *, approval, stop=lambda: False,
     with workflow._owner(base):
         root = _candidate(base, candidate)
         _gates(root)
-        limit = _activation_limit(root) if (root / "activation-1.json").exists() else 0
+        from . import office_stable_release as stable
+        formal = stable.is_stable(root)
+        limit = _activation_limit(root) if formal or (root / "activation-1.json").exists() else 0
         active = _active_records(root)
+        if formal:
+            stable.require_ready(root, active)
         used = len(active)
         if any(item["pending"] for item in active):
             raise AdapterError("edit_adapter_active_pending")
-        if used >= limit:
+        if limit is not None and used >= limit:
             raise AdapterError("edit_adapter_limit_reached")
         if any(item["intent"]["plan_sha256"] == plan["sha256"] for item in active):
             raise AdapterError("edit_adapter_plan_already_started")
-        if read_record(root / "trial-intent.json")["plan_sha256"] == plan["sha256"]:
+        if (root / "trial-intent.json").exists() and read_record(root / "trial-intent.json")["plan_sha256"] == plan["sha256"]:
             raise AdapterError("edit_adapter_plan_already_started")
         n = used + 1
         write_new(root / f"active-{n}-intent.json", {"candidate": candidate,
@@ -929,11 +971,16 @@ def execute(store, candidate, session, plan, *, approval, stop=lambda: False,
         if proof is not None:
             write_new(root / f"active-{n}-proof.json", proof)
         write_new(root / f"active-{n}-result.json", {"outcome": outcome, "proof": proof})
+        if formal:
+            stable.latch_failure(root)
         return {"outcome": outcome, "proof": proof}
 
 
 def status(store, candidate):
     root = _candidate(store, candidate)
+    from . import office_stable_release as stable
+    if stable.is_stable(root):
+        return stable.status(root, _active_records(root))
     if (root / "review.json").exists():
         _gates(root)
     trial_stage = _trial_stage(root)
@@ -947,4 +994,6 @@ def status(store, candidate):
             "trial_started": trial_stage is not None,
             "trial_passed": bool(trial_stage and trial_stage["complete"]),
             "enabled_total": limit, "used": used, "remaining": 0 if pending else max(0, limit-used),
-            "pending": pending}
+            "pending": pending, "mode": "trial",
+            "can_execute": bool(not pending and limit > used and trial_stage and trial_stage['complete']),
+            "blocked_reason": "edit_adapter_active_pending" if pending else "edit_adapter_limit_reached" if used >= limit else None}

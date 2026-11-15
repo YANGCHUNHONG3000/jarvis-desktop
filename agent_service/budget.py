@@ -44,6 +44,9 @@ def effective_limit(path, limited_micro=_MAX_LIMIT_MICRO):
 
 
 class BudgetLedger:
+    def _effective_limit(self):
+        return effective_limit(self.path, self.limit_micro)
+
     def __init__(self, path=DEFAULT_LEDGER, limit_micro=5_000_000, clock=time.time):
         if type(limit_micro) is not int or not 0 < limit_micro <= _MAX_LIMIT_MICRO:
             raise BudgetError("limit_micro must be an integer from 1 to 5,000,000")
@@ -119,7 +122,7 @@ class BudgetLedger:
                 raise BudgetError("model budget accounting fault")
             now, day = self._now()
             held, daily, rolling = self._totals(db, now, day)
-            limit = effective_limit(self.path, self.limit_micro)
+            limit = self._effective_limit()
             if limit is not None and (amount_micro > limit - held - daily
                     or amount_micro > limit - held - rolling):
                 raise BudgetError("model budget exceeded")
@@ -209,7 +212,7 @@ class BudgetLedger:
             now, day = self._now()
             held, daily, rolling = self._totals(db, now, day)
             faulted = db.execute("SELECT 1 FROM budget_faults LIMIT 1").fetchone() is not None
-            limit = effective_limit(self.path, self.limit_micro)
+            limit = self._effective_limit()
             if limit is None:
                 return {'limit_micro': None, 'charged_micro': daily, 'held_micro': held,
                         'remaining_micro': None, 'faulted': faulted}

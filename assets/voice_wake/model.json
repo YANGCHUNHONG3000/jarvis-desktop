@@ -1,0 +1,36 @@
+{
+  "schema": 1,
+  "engine_version": "2.0.1",
+  "repo": "pkufool/sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01",
+  "license": "Apache-2.0",
+  "official_docs": "https://k2-fsa.github.io/sherpa/onnx/kws/pretrained_models/index.html",
+  "files": {
+    "encoder-epoch-12-avg-2-chunk-16-left-64.int8.onnx": {
+      "size": 4807159,
+      "sha256": "017af32f2c0138f931d05fbc009ee864295e910aff304f77d2f563815fc834fb",
+      "url": "https://modelscope.cn/models/pkufool/sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01/resolve/master/encoder-epoch-12-avg-2-chunk-16-left-64.int8.onnx"
+    },
+    "decoder-epoch-12-avg-2-chunk-16-left-64.onnx": {
+      "size": 675349,
+      "sha256": "bb3d8640cc6a495088707173bc1707a8a4ffe014594fc9adcba8389e27d0339f",
+      "url": "https://modelscope.cn/models/pkufool/sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01/resolve/master/decoder-epoch-12-avg-2-chunk-16-left-64.onnx"
+    },
+    "joiner-epoch-12-avg-2-chunk-16-left-64.int8.onnx": {
+      "size": 65208,
+      "sha256": "431de10b554f134ef8af320feea2db337e641290449a3d3f6cb6e5f5fd2c9c3d",
+      "url": "https://modelscope.cn/models/pkufool/sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01/resolve/master/joiner-epoch-12-avg-2-chunk-16-left-64.int8.onnx"
+    },
+    "tokens.txt": {
+      "size": 1627,
+      "sha256": "72316508d9119696145abc6f1f8cdc46287535c34e5ce7e595f845cb1499cf2e",
+      "url": "https://modelscope.cn/models/pkufool/sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01/resolve/master/tokens.txt"
+    },
+    "keywords.txt": {
+      "size": 87,
+      "sha256": "4f219a23dbd63b0efa9079038bbe78db8ff778302a7e2c96917ff76e68b26d5f"
+    }
+  },
+  "encoder": "encoder-epoch-12-avg-2-chunk-16-left-64.int8.onnx",
+  "decoder": "decoder-epoch-12-avg-2-chunk-16-left-64.onnx",
+  "joiner": "joiner-epoch-12-avg-2-chunk-16-left-64.int8.onnx"
+}

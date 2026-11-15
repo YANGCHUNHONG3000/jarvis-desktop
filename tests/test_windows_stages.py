@@ -120,6 +120,56 @@ def test_office_completed_stage_cannot_replay_from_new_starting_cell(monkeypatch
 def advance(root, backend, client, tmp_path, **kw):
     return stages.advance(root, backend, client, task_base=tmp_path/'tasks', proposal_base=tmp_path/'proposals', **kw)
 
+def test_new_session_observes_once_then_execution_and_later_planning_are_fresh(tmp_path):
+    backend, client = Backend(), Client()
+    created = []
+    view = stages.create_and_advance('Select Documents then expand', [WINDOW], backend, client,
+        parent=tmp_path/'sessions', task_base=tmp_path/'tasks', proposal_base=tmp_path/'proposals',
+        on_created=created.append)
+    assert created == [view['root']] and backend.observations == 1 and not backend.actions
+    timing = task._load(view['root'] / 'initial-planning-timing.json')[0]
+    assert timing['initial_observe_calls'] == timing['first_proposal_observations_reused'] == 1
+    assert timing['initial_observe_seconds'] >= 0 and timing['advance_seconds'] >= 0
+    backend.state['controls'][0]['selected'] = True
+    done = stages.execute(view['root'], backend)
+    assert done['summary']['state'] == 'verified' and not backend.actions
+    count = backend.observations
+    later = advance(view['root'], backend, client, tmp_path)
+    assert backend.observations == count + 1 and later['stage_number'] == 2
+
+
+def test_new_session_model_failure_keeps_published_root_without_raw_cache(tmp_path):
+    backend, created = Backend(), []
+    with pytest.raises(ComputerError, match='model_budget_exceeded'):
+        stages.create_and_advance('Select Documents', [WINDOW], backend,
+            Client(error=BudgetError('exhausted')), parent=tmp_path/'sessions',
+            on_created=created.append)
+    assert len(created) == 1 and stages.load(created[0])['stage_number'] == 0
+    assert backend.observations == 1 and not backend.actions
+    assert not any('controls' in p.read_text('utf-8') for p in created[0].glob('*.json'))
+
+
+@pytest.mark.parametrize('mutation', ['identity', 'truncated', 'blocked'])
+def test_new_session_rejects_invalid_initial_observation_before_create(tmp_path, mutation):
+    backend, client, created = Backend(), Client(), []
+    if mutation == 'identity': backend.state['window']['pid'] += 1
+    elif mutation == 'truncated': backend.state['truncated'] = True
+    else: backend.state['blocked_reason'] = 'windows_application_blocked'
+    with pytest.raises(ComputerError):
+        stages.create_and_advance('Select Documents', [WINDOW], backend, client,
+            parent=tmp_path/'sessions', on_created=created.append)
+    assert client.calls == 0 and created == [] and not (tmp_path/'sessions').exists()
+
+
+def test_new_session_cancelled_on_publication_does_not_consume_cached_observation(tmp_path):
+    backend, client, created = Backend(), Client(), []
+    with pytest.raises(ComputerError, match='windows_intent_cancelled'):
+        stages.create_and_advance('Select Documents', [WINDOW], backend, client,
+            parent=tmp_path/'sessions', on_created=created.append, stop=lambda: bool(created))
+    assert len(created) == 1 and backend.observations == 1 and client.calls == 0
+    assert stages.load(created[0])['stage_number'] == 0
+
+
 def test_pending_restart_approval_and_verified_no_replay(tmp_path):
     root, backend, client = setup(tmp_path)
     view = advance(root, backend, client, tmp_path)

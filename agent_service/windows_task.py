@@ -62,6 +62,13 @@ def validate_goal(goal):
             raise ComputerError('windows_condition_invalid')
         ids.add(condition['id'])
         _selector(condition['selector'])
+        from .office_information import is_goal as information_goal, decode as information_decode
+        if information_goal(condition['selector']):
+            if condition['state'] != 'value' or condition['retain']:
+                raise ComputerError('office_information_contract_invalid')
+            token, proof = information_decode(condition['selector'], condition['value'])
+            if proof['window'] != condition['window']:
+                raise ComputerError('office_information_contract_invalid')
         from .windows_winapp_office import is_goal as office_goal, decode as office_decode
         if office_goal(condition['selector']):
             if condition['state'] != 'value' or condition['retain']:
@@ -99,6 +106,8 @@ def validate_goal(goal):
             raise ComputerError('windows_condition_invalid')
     from .windows_reviewed_controls import validate_sequence
     validate_sequence(goal['conditions'])
+    from .office_information import validate_sequence as information_sequence
+    information_sequence(goal['conditions'])
     return deepcopy(goal)
 
 
@@ -231,6 +240,13 @@ def _inventory(root):
 
 def create(parent, goal, *, sources=None, visual_proposal=None, stage_binding=None, provider_binding=None):
     goal = validate_goal(goal)
+    from .office_information import is_goal as information_goal
+    if any(information_goal(c['selector']) for c in goal['conditions']):
+        from .windows_auto import PROVIDER_BINDING as AUTO_PROVIDER_BINDING
+        if provider_binding != AUTO_PROVIDER_BINDING or stage_binding is None:
+            raise ComputerError('office_information_stage_required')
+        from .office_information import assert_current_goal
+        assert_current_goal(goal)
     from .windows_winapp_office import is_goal as office_goal
     if any(office_goal(c['selector']) for c in goal['conditions']):
         from .windows_winapp import OFFICE_PROVIDER_BINDING
@@ -442,7 +458,12 @@ def _scan(root):
                     if event['completes'] is not True or recheck:
                         raise ComputerError('windows_evidence_changed')
                     from .windows_winapp_office import is_goal as office_goal, ACTION as office_actions, decode as office_decode
-                    if office_goal(condition['selector']):
+                    from .office_information import is_goal as information_goal, verify_completion
+                    if information_goal(condition['selector']):
+                        if pending['candidate'].get('action') != 'office_information':
+                            raise ComputerError('windows_evidence_changed')
+                        verify_completion(condition, result, operation)
+                    elif office_goal(condition['selector']):
                         item, _ = office_decode(condition['selector'], condition['value'])
                         if pending['candidate'].get('action') != office_actions[item['source']['role']]:
                             raise ComputerError('windows_evidence_changed')
@@ -462,7 +483,8 @@ def _scan(root):
                 pending = None
             elif kind == 'complete':
                 from .windows_winapp_office import is_goal as office_goal
-                if office_goal(condition['selector']):
+                from .office_information import is_goal as information_goal
+                if office_goal(condition['selector']) or information_goal(condition['selector']):
                     raise ComputerError('windows_evidence_changed')
                 observed = _observation(event.get('observation'), condition['window'])
                 if (recheck or pending is not None or latest_for != (condition['id'], False)
@@ -536,6 +558,11 @@ def _summary(root, scan):
         result['manual_attention'] = deepcopy(scan['manual_attention'])
     if scan.get('unsealed_effects'):
         result.update(eligible=False, resumable=False, unsealed_effect=True)
+    from .office_information import is_goal as information_goal, current_goal
+    if any(information_goal(c['selector']) for c in scan['goal']['conditions']):
+        result['information_adapter_current'] = current_goal(scan['goal'])
+        if not result['information_adapter_current']:
+            result.update(eligible=False, resumable=False)
     return result
 
 
@@ -589,6 +616,23 @@ def _result(result):
     return result
 
 
+def _ordinary_after(condition, candidate, result, observation):
+    """Validate a proven native postcondition for one immediate completion read."""
+    kinds = {'ListItem', 'TreeItem', 'TabItem', 'RadioButton', 'CheckBox', 'Edit', 'ComboBox'}
+    states = {'select': 'selected', 'expand': 'expanded', 'collapse': 'collapsed',
+              'toggle': 'checked', 'set_value': 'value'}
+    if (observation is None or not result['ok'] or result['effects'] != 'verified'
+            or condition['selector']['type'] not in kinds
+            or states.get(candidate['action']) != condition['state']):
+        return None
+    observed = _observation(observation, condition['window'])
+    if (observed.get('scope') != 'visible_controls' or observed.get('dialogs') != []
+            or observed.get('application') not in {'explorer', 'wps'}
+            or observed.get('truncated') is not False or not satisfied(observed, condition)):
+        raise ComputerError('windows_auto_after_invalid')
+    return observed
+
+
 @contextmanager
 def _backend_cleanup(backend):
     try:
@@ -626,6 +670,14 @@ def run(root, backend, *, stop=lambda: False, pause_after_step=False):
             raise ComputerError('windows_unknown_requires_review')
         if scan['task'].get('provider_binding') != getattr(backend, 'provider_binding', None):
             raise ComputerError('windows_provider_binding_mismatch')
+        from .office_information import is_goal as information_goal
+        if any(information_goal(c['selector']) for c in scan['goal']['conditions']):
+            from .windows_auto import PROVIDER_BINDING as AUTO_PROVIDER_BINDING
+            if scan['task'].get('provider_binding') != AUTO_PROVIDER_BINDING or not scan['task'].get('stage_binding'):
+                raise ComputerError('office_information_stage_required')
+            from .office_information import assert_current_goal
+            assert_current_goal(scan['goal'])
+            backend.information_task_root = root
         from .windows_winapp_office import is_goal as office_goal
         if any(office_goal(c['selector']) for c in scan['goal']['conditions']):
             from .windows_winapp import OFFICE_PROVIDER_BINDING
@@ -662,6 +714,17 @@ def run(root, backend, *, stop=lambda: False, pause_after_step=False):
         uncertain, cause_code = False, None
         unsealed = set(scan.get('unsealed_effects', []))
         last_action = None
+        call_metrics = {name: {'calls': 0, 'seconds': 0.0} for name in ('observe', 'act')}
+        postcondition_metrics = {'reuses': 0, 'validation_seconds': 0.0}
+        reuse_pending = False
+
+        def measured(name, operation):
+            started = time.monotonic()
+            call_metrics[name]['calls'] += 1
+            try:
+                return operation()
+            finally:
+                call_metrics[name]['seconds'] += time.monotonic() - started
 
         def check():
             if stop():
@@ -692,11 +755,11 @@ def run(root, backend, *, stop=lambda: False, pause_after_step=False):
             conditional = getattr(backend, 'observe_condition', None)
             targeted = getattr(backend, 'observe_target', None)
             if conditional is not None:
-                raw = conditional(deepcopy(condition), stop=stop)
+                raw = measured('observe', lambda: conditional(deepcopy(condition), stop=stop))
             elif targeted is not None:
-                raw = targeted(condition['window'], deepcopy(condition['selector']), stop=stop)
+                raw = measured('observe', lambda: targeted(condition['window'], deepcopy(condition['selector']), stop=stop))
             else:
-                raw = backend.observe(condition['window'], stop=stop)
+                raw = measured('observe', lambda: backend.observe(condition['window'], stop=stop))
             if type(raw) is dict and raw.get('blocked_reason') in _ATTENTION_REASONS:
                 interrupt(condition, raw)
             value = _observation(raw, condition['window'])
@@ -704,10 +767,15 @@ def run(root, backend, *, stop=lambda: False, pause_after_step=False):
             return value
 
         def perform(condition, observed, *, recheck=False):
-            """Dispatch one durable intent; False means a bounded safe refresh."""
-            nonlocal actions, action_count, uncertain, cause_code, last_action
+            """Return (dispatch result, optional already-read current observation)."""
+            nonlocal actions, action_count, uncertain, cause_code, last_action, reuse_pending
             if actions >= goal['max_steps']:
                 raise ComputerError('windows_action_limit')
+            # Even an empty candidate list may belong to an outdated tree. The
+            # already-required preflight read precedes candidate selection.
+            current = observe(condition)
+            if digest(current) != digest(observed):
+                return False, current
             candidates = backend.candidates(deepcopy(observed), deepcopy(condition))
             if (type(candidates) is not list or len(candidates) != 1
                     or type(candidates[0]) is not dict
@@ -730,9 +798,6 @@ def run(root, backend, *, stop=lambda: False, pause_after_step=False):
                     raise ComputerError('windows_reveal_invalid')
             elif controls and not controls[0]['visible']:
                 raise ComputerError('windows_action_unobserved')
-            current = observe(condition)
-            if digest(current) != digest(observed):
-                return False
             check()
             action_count += 1
             actions += 1
@@ -741,18 +806,35 @@ def run(root, backend, *, stop=lambda: False, pause_after_step=False):
             purpose = {'purpose': 'recheck'} if recheck else {}
             intent = event('intent', condition, candidate=candidate, before_sha256=digest(observed), **purpose)
             uncertain = True
+            proven_after = None
             try:
-                result = _result(backend.act(condition['window'], deepcopy(controls[0]) if controls else None,
-                    candidate['action'], candidate['value'], digest(observed), operation, stop=stop))
+                result = _result(measured('act', lambda: backend.act(condition['window'],
+                    deepcopy(controls[0]) if controls else None, candidate['action'], candidate['value'],
+                    digest(observed), operation, stop=stop)))
                 result = _safe_interruption_result(result, condition['window'])
                 from .windows_auto import PROVIDER_BINDING as AUTO_PROVIDER_BINDING, verify_result
-                if scan['task'].get('provider_binding') == AUTO_PROVIDER_BINDING:
-                    verify_result(operation, condition, candidate, digest(observed), result)
+                if scan['task'].get('provider_binding') == AUTO_PROVIDER_BINDING and not information_goal(condition['selector']):
+                    after = verify_result(operation, condition, candidate, digest(observed), result)
+                    if not recheck:
+                        started = time.monotonic()
+                        try:
+                            proven_after = _ordinary_after(condition, candidate, result, after)
+                        finally:
+                            postcondition_metrics['validation_seconds'] += time.monotonic() - started
             except Exception:
                 result = {'ok': False, 'state': 'unknown', 'effects': 'unknown', 'code': 'windows_backend_interrupted'}
             from .windows_reviewed_controls import is_goal as reviewed_goal
             from .windows_winapp_office import is_goal as office_goal, ACTION as office_actions, decode as office_decode
             completes = False
+            if information_goal(condition['selector']) and result['ok']:
+                try:
+                    from .office_information import verify_completion
+                    if recheck or candidate['action'] != 'office_information':
+                        raise ComputerError('office_information_completion_invalid')
+                    verify_completion(condition, result, operation)
+                    completes = True
+                except Exception:
+                    result = {'ok': False, 'state': 'unknown', 'effects': 'unknown', 'code': 'office_information_completion_invalid'}
             if reviewed_goal(condition['selector']) and result['ok']:
                 try:
                     if recheck or candidate['action'] != 'reviewed_control':
@@ -787,7 +869,7 @@ def run(root, backend, *, stop=lambda: False, pause_after_step=False):
                 raise ComputerError('windows_effect_unknown')
             if not result['ok']:
                 if result['effects'] == 'none' and result.get('code') in _TRANSIENT:
-                    return False
+                    return False, None
                 raise ComputerError('windows_action_failed')
             if reveal:
                 # ScrollItem succeeding is not proof that its target is visible.
@@ -796,12 +878,17 @@ def run(root, backend, *, stop=lambda: False, pause_after_step=False):
                 revealed = locate(after, condition['selector'])
                 if revealed is None or not revealed['visible'] or not revealed['enabled']:
                     raise ComputerError('windows_reveal_not_visible')
-            return 'completed' if completes else True
+            if proven_after is not None:
+                reuse_pending = True
+            return ('completed' if completes else True), proven_after
 
         def recheck(condition, failure):
             refreshes = 0
+            refreshed = None
             while True:
-                observed = observe(condition)
+                check()
+                observed = observe(condition) if refreshed is None else refreshed
+                refreshed = None
                 event('observation', condition, observation=observed, purpose='recheck')
                 if satisfied(observed, condition):
                     return observed
@@ -811,7 +898,8 @@ def run(root, backend, *, stop=lambda: False, pause_after_step=False):
                         or not _state_matches(target, condition)
                         or getattr(backend, 'observe_target', None) is None):
                     raise ComputerError(failure)
-                if not perform(condition, observed, recheck=True):
+                dispatched, refreshed = perform(condition, observed, recheck=True)
+                if not dispatched:
                     refreshes += 1
                     if refreshes > 2:
                         raise ComputerError('windows_reobservation_limit')
@@ -829,12 +917,19 @@ def run(root, backend, *, stop=lambda: False, pause_after_step=False):
             while len(completed) < len(goal['conditions']):
                 condition = goal['conditions'][len(completed)]
                 refreshes = 0
+                refreshed = None
                 while True:
-                    observed = observe(condition)
+                    check()
+                    reused = refreshed is not None and reuse_pending
+                    observed = observe(condition) if refreshed is None else refreshed
+                    refreshed = None
+                    reuse_pending = False
                     event('observation', condition, observation=observed)
+                    if reused:
+                        postcondition_metrics['reuses'] += 1
                     if satisfied(observed, condition):
                         from .windows_winapp_office import is_goal as office_goal
-                        if office_goal(condition['selector']):
+                        if office_goal(condition['selector']) or information_goal(condition['selector']):
                             raise ComputerError('windows_office_target_changed')
                         event('complete', condition, observation=observed)
                         completed.append(condition['id'])
@@ -843,7 +938,7 @@ def run(root, backend, *, stop=lambda: False, pause_after_step=False):
                         break
                     if condition['id'] in unsealed:
                         raise ComputerError('windows_postcondition_changed')
-                    dispatched = perform(condition, observed)
+                    dispatched, refreshed = perform(condition, observed)
                     if dispatched == 'completed':
                         if pause_after_step() if callable(pause_after_step) else pause_after_step:
                             raise ComputerError('windows_task_paused')
@@ -867,6 +962,10 @@ def run(root, backend, *, stop=lambda: False, pause_after_step=False):
                 cause_code = code
             outcome = {'ok': False, 'state': 'unknown' if uncertain else 'paused' if code in {'windows_task_paused', 'windows_task_cancelled', 'windows_manual_attention'} else 'failed', 'code': code}
         outcome.update(events_sha256=tail, events=event_count, completed=completed, actions=actions)
+        # Parent-side calls only, not nested worker/UIA reads. Diagnostic data
+        # never grants completion, retry or replay authority.
+        outcome['backend_calls'] = call_metrics
+        outcome['postcondition_reuse'] = postcondition_metrics
         if cause_code is not None:
             outcome['cause_code'] = cause_code
         _save(attempt / 'outcome.json', outcome)

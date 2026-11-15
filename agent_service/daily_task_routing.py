@@ -13,7 +13,9 @@ SYSTEM = '''Choose a bounded route for the ENTIRE user task using only the liste
 artifact metadata. Return exactly {"route":"single_source","source_ids":["S1"],"reason":"brief reason"}.
 Allowed routes:
 office_edit: an ordered, nonempty subset of 1..4 listed source IDs, without
-duplicates, only when the ENTIRE request is literal text or scalar edits in
+duplicates, in the exact order shown in the sources array (S1 before S2, etc.).
+The order of files mentioned in the instruction does not reorder source_ids.
+Use this route only when the ENTIRE request is literal text or scalar edits in
 copies of existing Office files. No formulas, new sheets, report creation,
 styling, sending, deletion, or other actions. Do not silently fulfill only the
 editing part of a multi-action request. If the full intent or requested inputs
@@ -92,7 +94,7 @@ def _mail_exports(refs, base):
     flags = []
     for ref in refs:
         if (type(ref) is not dict or Path(ref.get('artifact', '')).suffix.lower() != '.docx'
-                or ref.get('kind') == 'office_edit'):
+                or ref.get('kind') in {'office_edit', 'office_action'}):
             flags.append(False)
             continue
         # _verify has checked the reference before classification. A declared
@@ -188,7 +190,8 @@ def _cached(session, run, req):
         raise ComputerError('daily_route_outcome_changed')
     if result['state'] == 'blocked':
         if result['code'] not in {'cancelled', 'planning_failed', 'budget_unavailable',
-                                  'edit_instruction_too_long'} or result['plan'] is not None:
+                                  'edit_instruction_too_long', 'daily_route_decision_invalid',
+                                  'daily_route_selection_invalid'} or result['plan'] is not None:
             raise ComputerError('daily_route_outcome_changed')
         if result['code'] == 'edit_instruction_too_long':
             if (len(req['instruction']) <= 1000
@@ -197,6 +200,8 @@ def _cached(session, run, req):
         reason = {'cancelled': '规划已停止，旧请求记录保留；未执行任何办公步骤。',
                   'budget_unavailable': '共享模型预算不足或账本不可用；未开始办公操作，未解除任何费用预留。',
                   'edit_instruction_too_long': '编辑指令超过现有1000字符上限；请缩短完整要求后重新规划，未改为生成报告或执行编辑。',
+                  'daily_route_decision_invalid': '模型返回的能力选择格式不符合约定；未执行，记录已保留，不会自动重试。',
+                  'daily_route_selection_invalid': '模型选出的来源顺序或范围不符合约定；未执行，候选已保留，不会自动重试。',
                   'planning_failed': '本次规划未通过；记录已保留，不会自动重试模型。可修改任务后重新规划。'}[result['code']]
         return _view(run, 'blocked', reason)
     decision = _checked_decision(run, req)
@@ -301,8 +306,14 @@ def _propose_owned(session, req, refs, mail_exports, base, run, client, stop):
             {'id': f'S{i}', 'filename': Path(r['artifact']).name, 'format': Path(r['artifact']).suffix.lower(),
              'sha256': r['sha256'][:16], **({'mail_export': mail_exports[i - 1]} if any(mail_exports) else {})}
             for i, r in enumerate(refs, 1)]}
-        decision = _decision(selected.complete(SYSTEM, json.dumps(payload, ensure_ascii=False), max_tokens=320),
-                             refs, mail_exports)
+        answer = selected.complete(SYSTEM, json.dumps(payload, ensure_ascii=False), max_tokens=320)
+        if (type(answer) is dict and set(answer) == {'route', 'source_ids', 'reason'}
+                and type(answer['route']) is str and len(answer['route']) <= 40
+                and type(answer['source_ids']) is list and len(answer['source_ids']) <= 4
+                and all(type(v) is str and re.fullmatch(r'S[1-4]', v) for v in answer['source_ids'])
+                and type(answer['reason']) is str and len(answer['reason']) <= 500):
+            write_new(run / 'response.json', {'request_sha256': digest(req), 'decision': answer})
+        decision = _decision(answer, refs, mail_exports)
         write_new(run / 'decision.json', {'request_sha256': digest(req), 'decision': decision})
         write_new(claim.with_suffix('.result.json'), {'ok': True})
         if stop():
@@ -327,9 +338,11 @@ def _propose_owned(session, req, refs, mail_exports, base, run, client, stop):
         from .budget import BudgetError
         if isinstance(exc, ComputerError) and str(exc) == 'daily_route_cancelled':
             outcome['code'] = 'cancelled'
+        elif isinstance(exc, ComputerError) and str(exc) in {'daily_route_decision_invalid', 'daily_route_selection_invalid'}:
+            outcome['code'] = str(exc)
         elif isinstance(exc, BudgetError):
             outcome['code'] = 'budget_unavailable'
-        # Never persist provider exceptions, credentials or response bodies.
+        # Never persist provider exceptions, credentials or raw transport bodies.
         write_new(run / 'outcome.json', outcome)
         return _cached(session, run, req)
     write_new(run / 'outcome.json', outcome)

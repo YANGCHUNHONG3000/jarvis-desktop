@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "grid": {
+    "columns": 3,
+    "rows": 2
+  },
+  "frames": [
+    "idle",
+    "blink",
+    "listening",
+    "thinking",
+    "speaking",
+    "wave"
+  ],
+  "files": {
+    "dragon-portrait.png": {
+      "sha256": "f51b51b003929ff9b090bff6bb9ac914c3888e9b467fcf344b0217df5bca7022",
+      "size": 191984
+    },
+    "dragon-chibi-atlas.png": {
+      "sha256": "5eb6ca2c9b2b8575017ee8fdbe41a244f06e3b00e7b21086765f3f6f25abb8dd",
+      "size": 31532
+    }
+  }
+}

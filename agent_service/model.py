@@ -1,4 +1,4 @@
-"""Budgeted JSON model client for the independent assistant, never voice Runtime."""
+"""Budgeted model client; desktop tasks default to the original strict JSON contract."""
 from decimal import Decimal, InvalidOperation
 from hashlib import sha256
 import json
@@ -106,6 +106,25 @@ def checked_prices(html):
 
 
 class CloudClient:
+    def _provider_managed_lengths(self):
+        """Opt-in for an independently authorized provider, never desktop default."""
+        return False
+
+    def _plain_text_reply(self):
+        return False
+
+    def _allow_provider_images(self):
+        return False
+
+    def _model_call_limit(self):
+        return 6
+
+    def _response_format(self):
+        return None if self._plain_text_reply() else {'type':'json_object'}
+
+    def _read_key(self, key_path):
+        return key_path.read_text(encoding="utf-8-sig").strip()
+
     def __init__(self, *, ledger=None, session=None, key_path=None,
                  permission_path=PERMISSION, clock=time.monotonic, deadline=None, should_stop=lambda: False):
         self.ledger = ledger if ledger is not None else BudgetLedger()
@@ -118,6 +137,7 @@ class CloudClient:
         if isinstance(self.deadline, bool) or not isinstance(self.deadline, (int, float)) or not math.isfinite(self.deadline):
             raise ModelError("model_deadline_invalid")
         self.last_call = None
+        self.last_failure = None
         self._last_content = None  # Ephemeral diagnostic only; never emitted to events or UI.
         self.calls = 0
         if not callable(should_stop):
@@ -208,7 +228,7 @@ class CloudClient:
             for chunk in response.iter_content(8192):
                 self._check_deadline(started)
                 body.extend(chunk)
-                if len(body) > limit:
+                if limit is not None and len(body) > limit:
                     raise ModelError("model_response_limit")
             self._check_deadline(started)
             return bytes(body)
@@ -216,33 +236,68 @@ class CloudClient:
             response.close()
 
     def complete(self, system, user, max_tokens=1024, images_png=None):
+        return self._complete(system, user, max_tokens, images_png)
+
+    def complete_chat(self, messages, tools, max_tokens=4096):
+        """One native OpenAI chat turn through the same persistent cost ledger.
+
+        Returns the full completion, including multiple function calls. Images
+        must be inline PNG data URLs under the existing image input limits.
+        No provider/endpoint overrides, streaming, or automatic retries.
+        """
+        return self._complete(None, None, max_tokens, chat=(messages, tools))
+
+    def _complete(self, system, user, max_tokens, images_png=None, *, chat=None):
         self._last_content = None
         self.last_call = None
+        self.last_failure = None
         self._check_cancelled()
         profile, key_path = self._profile(self._permission())
         is_openai = profile['provider'] == 'openai'
         model, api = profile['model'], profile['api']
         input_rate, output_rate = profile['input_rate'], profile['output_rate']
-        if (not isinstance(system, str) or not 1 <= len(system) <= 12000
-                or not isinstance(user, str) or not 1 <= len(user) <= 48000
-                or type(max_tokens) is not int or not 1 <= max_tokens <= MAX_OUTPUT):
+        managed = (max_tokens is None and self._provider_managed_lengths()
+                   and profile['provider'] == 'deepseek' and chat is None
+                   and (not images_png or self._allow_provider_images()))
+        if (not managed and (type(max_tokens) is not int or not 1 <= max_tokens <= MAX_OUTPUT)
+                or chat is None and (not isinstance(system, str) or not system
+                    or not managed and len(system) > 12000
+                    or not isinstance(user, str) or not user
+                    or not managed and len(user) > 48000)):
             raise ModelError("model_input_invalid")
-        if self.calls >= 6:
+        call_limit=self._model_call_limit()
+        if call_limit is not None and self.calls >= call_limit:
             raise ModelError("model_call_limit")
-        try:
-            images = model_images.validate_png_images(images_png)
-        except ValueError as exc:
-            raise ModelError(str(exc)) from None
-        if images and not is_openai:
-            raise ModelError('model_images_provider_unsupported')
-        # This client always requests json_object. DeepSeek requires the word
-        # JSON in a message; enforce locally before any paid request.
-        if "json" not in (system + " " + user).lower():
-            system = "Return valid JSON only. " + system
-        body = {"model": model, "messages": [{"role": "system", "content": system},
-                                                {"role": "user", "content": user}],
-                "response_format": {"type": "json_object"}, "thinking": {"type": "disabled"},
-                "max_tokens": max_tokens, "stream": False}
+        if chat is not None:
+            if not is_openai:
+                raise ModelError('model_chat_provider_unsupported')
+            from . import model_chat
+            try:
+                fields, bound_fields, images = model_chat.prepare(*chat)
+            except ValueError as exc:
+                raise ModelError(str(exc)) from None
+            except (TypeError, RecursionError):
+                raise ModelError('model_chat_input_invalid') from None
+            body = {'model': model, **fields, 'thinking': {'type': 'disabled'},
+                    'max_tokens': max_tokens, 'stream': False}
+        else:
+            try:
+                images = model_images.validate_png_images(images_png)
+            except ValueError as exc:
+                raise ModelError(str(exc)) from None
+            if images and not is_openai and not self._allow_provider_images():
+                raise ModelError('model_images_provider_unsupported')
+            # Legacy JSON mode requires the word JSON before a paid request.
+            if not self._plain_text_reply() and "json" not in (system + " " + user).lower():
+                system = "Return valid JSON only. " + system
+            body = {"model": model, "messages": [{"role": "system", "content": system},
+                                                    {"role": "user", "content": user}],
+                    "response_format": {"type": "json_object"}, "thinking": {"type": "disabled"},
+                    "max_tokens": max_tokens, "stream": False}
+            response_format=self._response_format()
+            if response_format is None:
+                body.pop('response_format')
+            else:body['response_format']=response_format
         if is_openai:
             body.pop('thinking')
             body.pop('max_tokens')
@@ -253,14 +308,23 @@ class CloudClient:
             encoded = json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         except UnicodeError:
             raise ModelError('model_input_invalid') from None
-        prompt_bound = request_token_bound(encoded) + len(images) * model_images.IMAGE_TOKEN_BOUND
+        bound_encoded = (json.dumps({**body, **bound_fields}, ensure_ascii=False,
+                         separators=(",", ":")).encode('utf-8') if chat is not None else encoded)
+        prompt_bound = request_token_bound(bound_encoded) + len(images) * model_images.IMAGE_TOKEN_BOUND
         if is_openai and prompt_bound > openai_profile.SHORT_INPUT_LIMIT:
             raise ModelError('model_input_exceeds_context')
-        if images:
+        if images and chat is None:
             body['messages'][1]['content'] = model_images.image_user_content(user, images)
             encoded = json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        def managed_prompt_bound():
+            # Base64 is transport, including when max_tokens is recomputed.
+            bounded = body
+            if images and chat is None:
+                bounded = {**body, 'messages': [body['messages'][0], {'role':'user','content':user}]}
+            return request_token_bound(json.dumps(bounded, ensure_ascii=False,
+                separators=(',', ':')).encode('utf-8')) + len(images)*model_images.IMAGE_TOKEN_BOUND
         try:
-            key = key_path.read_text(encoding="utf-8-sig").strip()
+            key = self._read_key(key_path)
         except OSError:
             raise ModelError("model_key_unavailable") from None
         if not key or "\n" in key or "\r" in key:
@@ -272,6 +336,7 @@ class CloudClient:
         options = {"proxies": {"https": proxy} if proxy else {}, "allow_redirects": False,
                    "stream": True}
         reservation = None
+        phase = 'preflight'
         try:
             # Public verification carries no Authorization header, cookies or account data.
             session.cookies.clear()
@@ -301,21 +366,42 @@ class CloudClient:
             if is_openai:
                 meta = {'context_window': openai_profile.CONTEXT_LIMIT, 'max_output_tokens': MAX_OUTPUT}
             if (type(meta.get("context_window")) is not int
-                    or not 1 <= meta["context_window"] <= (openai_profile.CONTEXT_LIMIT if is_openai else CONTEXT_LIMIT)
+                    or meta["context_window"] < 1
+                    or not managed and meta["context_window"] > (openai_profile.CONTEXT_LIMIT if is_openai else CONTEXT_LIMIT)
                     or type(meta.get("max_output_tokens")) is not int
-                    or meta["max_output_tokens"] < max_tokens):
+                    or meta["max_output_tokens"] < 1
+                    or not managed and meta["max_output_tokens"] < max_tokens
+                    or managed and meta["max_output_tokens"] > meta['context_window']):
                 raise ModelError("model_limits_changed")
-            if prompt_bound + max_tokens > meta['context_window']:
+            output_bound = max_tokens
+            if managed:
+                # Follow the supplier's advertised maximum, not its smaller
+                # omitted-parameter default or a new application constant.
+                body['max_tokens'] = meta['max_output_tokens']
+                encoded = json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode('utf-8')
+                prompt_bound = managed_prompt_bound()
+                output_bound = min(meta['max_output_tokens'], meta['context_window']-prompt_bound)
+                if output_bound < 1:
+                    raise ModelError('model_input_exceeds_context')
+                body['max_tokens'] = output_bound
+                encoded = json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode('utf-8')
+                prompt_bound = managed_prompt_bound()
+            if prompt_bound + output_bound > meta['context_window']:
                 raise ModelError('model_input_exceeds_context')
-            reserve = prompt_bound * input_rate + max_tokens * output_rate
+            reserve = prompt_bound * input_rate + output_bound * output_rate
             self._check_deadline(minimum=MIN_PAID_WINDOW_SECONDS)
             self._check_cancelled()
+            # Set this BEFORE reserve: a reserve failure can itself be ambiguous.
+            phase = 'reservation_started'
             reservation = self.ledger.reserve(reserve, sha256(encoded).hexdigest())
             self.calls += 1
             self.last_call = {"reservation_id": reservation, "model": model, "provider": profile['provider'],
                               "reserved_micro": reserve, "prices": prices, "state": "pending",
                               "budget_policy": (model_images.IMAGE_BUDGET_POLICY if images else "request_utf8_v1"),
                               "image_count": len(images), "prompt_token_bound": prompt_bound}
+            if managed:
+                self.last_call.update(output_policy='provider_maximum',
+                    provider_output_tokens=meta['max_output_tokens'], requested_max_tokens=output_bound)
             session.cookies.clear()
             started = self.clock()
             self._check_cancelled()
@@ -336,7 +422,7 @@ class CloudClient:
             if cost > 9_223_372_036_854_775_807:
                 raise ModelError('model_usage_invalid')
             accounted_usage = {'prompt_tokens': prompt, 'completion_tokens': completion, 'total_tokens': total}
-            if prompt > prompt_bound or completion > max_tokens or total > meta['context_window']:
+            if prompt > prompt_bound or completion > output_bound or total > meta['context_window']:
                 self.ledger.settle_anomaly(reservation, cost, accounted_usage, reason='request_bound_exceeded')
                 self.last_call.update(state='accounting_fault', charged_micro=cost, usage=accounted_usage)
                 raise ModelError('model_usage_exceeds_request_bound')
@@ -344,6 +430,11 @@ class CloudClient:
                                                   "completion_tokens": completion, "total_tokens": total})
             self.last_call.update(state="settled", charged_micro=cost, usage=usage,
                                   returned_model=data.get("model"), elapsed_seconds=round(self.clock() - started, 3))
+            if chat is not None:
+                try:
+                    return model_chat.completed(data, fields.get('tools', []))
+                except ValueError as exc:
+                    raise ModelError(str(exc)) from None
             choices = data.get("choices")
             if not isinstance(choices, list) or len(choices) != 1 or choices[0].get("finish_reason") != "stop":
                 raise ModelError("model_response_incomplete")
@@ -351,6 +442,8 @@ class CloudClient:
             if not isinstance(content, str) or not content.strip():
                 raise ModelError("model_content_empty")
             self._last_content = content
+            if self._plain_text_reply():
+                return content
             try:
                 result = json.loads(content)
             except ValueError:
@@ -359,6 +452,9 @@ class CloudClient:
                 raise ModelError("model_json_invalid")
             return result
         except requests.RequestException:
+            if phase == 'preflight' and reservation is None and self.last_call is None:
+                self.last_failure = {'schema': 1, 'code': 'model_network_failed',
+                    'phase': 'preflight', 'reservation_started': False, 'paid_post_started': False}
             raise ModelError("model_network_failed") from None
         except (KeyError, TypeError, AttributeError, InvalidOperation, json.JSONDecodeError):
             raise ModelError("model_response_invalid") from None

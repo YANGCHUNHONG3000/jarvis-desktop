@@ -1,6 +1,6 @@
 # Contributing
 
-Thanks for helping improve Jarvis Desktop Agent. Keep contributions within the documented Windows desktop scope and describe what was actually verified.
+Thanks for helping improve Jarvis. Keep contributions within the documented desktop and voice scope and describe what was actually verified.
 
 ## Before opening a change
 
