@@ -537,7 +537,7 @@ class RealtimeWindow:
             'agent_service/workbuddy_desktop.py','agent_service/workbuddy_desktop_native.py',
             'agent_service/windows_input.py','agent_service/windows_pointer.py']
         files += ['agent_service/voice_memory_policy.py','agent_service/voice_memory_panel.py','agent_service/voice_diagnostics.py',
-            'agent_service/voice_device_switch.py','agent_service/voice_device_watch.py']
+            'agent_service/voice_device_switch.py','agent_service/voice_device_watch.py','agent_service/voice_streaming.py']
         files += ['agent_service/voice_avatar.py','assets/voice_avatar/manifest.json',
             'assets/voice_avatar/dragon-portrait.png','assets/voice_avatar/dragon-chibi-atlas.png']
         files += ['agent_service/voice_startup.py','agent_service/voice_startup_audio.py']

@@ -33,15 +33,15 @@ STAGES={'recognizing','reading_question','thinking','searching','reading_webpage
 ERROR_TYPES={'Exception','ValueError','RuntimeError','OSError','FileNotFoundError','PermissionError','ImportError',
     'ModuleNotFoundError','TypeError','KeyError','AttributeError','TclError','VoiceCloudError','ModelError','TimeoutError'}
 MODULES={'numpy','sounddevice','scipy','soundfile','torch','torchaudio','silero_vad','sherpa_onnx','onnxruntime',
-    'requests','websockets','filelock','PIL','tkinter','mem0','fastembed','qdrant_client','apscheduler','pyarrow','webrtc_audio'}
+    'requests','websockets','filelock','PIL','tkinter','mem0','fastembed','qdrant_client','apscheduler','pyarrow','webrtc_audio','ijson'}
 NUMBERS={'number','input_audio_seconds','asr_seconds','model_seconds','tts_seconds','elapsed_seconds',
     'first_pcm_from_segment_end_seconds','first_pcm_from_tts_seconds','generated_pcm_bytes','queued_pcm_bytes',
     'synthesized_characters','capture_callbacks','capture_dropped_frames','normal_end_silence_ms',
     'total','accepted','rejected','charged_micro','prompt_tokens','completion_tokens','total_tokens','request_count',
     'exit_code','attempts','line','errno','winerror','http_status','rendered_pcm_bytes','last_server_code',
-    'output_pcm_bytes','output_audio_seconds','input_characters','first_pcm_seconds','reserved_micro','device_reconnects','device_attempts'}
+    'output_pcm_bytes','output_audio_seconds','input_characters','first_pcm_seconds','first_token_seconds','reserved_micro','device_reconnects','device_attempts'}
 FLAGS={'played','interrupted','tts_text_complete','tts_drain_completed','output_discarded','quiet_requested',
-    'microphone_active','speaker_active','aec_degraded','enabled','awake','review_hold','planning','quiet'}
+    'microphone_active','speaker_active','aec_degraded','enabled','awake','review_hold','planning','quiet','reply_streaming'}
 
 def stamp():return datetime.now(timezone.utc).isoformat()
 

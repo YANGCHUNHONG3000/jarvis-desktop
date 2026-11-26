@@ -188,7 +188,7 @@ def parse_web_reply(raw, persona, *, initiative, search_allowed, fetch_allowed):
     return value['reply'], control, policy if initiative and not missing_policy else None, query, urls
 
 
-def capability_reply(client, system, content, capabilities, images, persona, initiative_context, admit, workbuddy_turn=None):
+def capability_reply(client, system, content, capabilities, images, persona, initiative_context, admit, workbuddy_turn=None,on_stream=None):
     from copy import deepcopy
     from .voice_cloud import paid_voice_scope
     from .voice_expression import CONTROL_GUIDE
@@ -235,6 +235,26 @@ def capability_reply(client, system, content, capabilities, images, persona, ini
                 payload = json.dumps(content, ensure_ascii=False)
                 if images:
                     return selected['vision'].complete(client, system, payload, images)
+                if on_stream is not None and stage=='route_or_reply' and not given_urls:
+                    from .voice_streaming import SentenceReceiver
+                    from .voice_cloud import voice_stream_parent
+                    controls={}
+                    def accept(meta):
+                        if 'reply' in meta:raise ValueError('voice_stream_metadata_invalid')
+                        candidate,action=extract_action(json.dumps({**meta,'reply':'流式正文待接收'},ensure_ascii=False),content['user'],workbuddy_enabled)
+                        _,control,policy,query,urls=parse_web_reply(candidate,persona,
+                            initiative=initiative_context is not None,search_allowed=selected['search'] is not None,
+                            fetch_allowed=selected['fetch'] is not None)
+                        if query is not None or urls or action is not None:return False
+                        controls.update(control=control,policy=policy)
+                        on_stream(control,policy,None)
+                        return True
+                    def emit(part):
+                        with voice_stream_parent(client.ledger,client.last_call['reservation_id']):
+                            on_stream(controls['control'],controls['policy'],part)
+                    receiver=SentenceReceiver(accept,emit,getattr(on_stream,'on_error',lambda:None))
+                    receiver.initiative_enabled=initiative_context is not None;receiver.workbuddy_enabled=workbuddy_enabled
+                    return client.complete_stream(system,payload,receiver)
                 return client.complete(system, payload, max_tokens=None)
         finally:
             if client.last_call is not None:

@@ -65,7 +65,8 @@ class VolcASRProvider(ASRProvider):
 
     def load(self):
         # 延迟 import，避免 probes 在非 ASR 路径报错
-        from asr.volc_core import transcribe_pcm
+        from asr.volc_core import transcribe_pcm, _legacy_key
+        _legacy_key()
         self._transcribe = transcribe_pcm
 
     def transcribe(self, pcm: bytes, segment_id: str = "") -> str:

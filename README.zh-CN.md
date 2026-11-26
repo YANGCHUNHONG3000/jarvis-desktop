@@ -2,7 +2,14 @@
 
 [English](README.md) · [桌面安装](docs/QUICKSTART.md) · [语音安装](docs/VOICE_INSTALL.md) · [发布检查](docs/RELEASE_CHECKS.md)
 
-贾维斯是独立于 OpenClaw 的 Windows 个人助手。本次公开源码包含桌面 Agent、**完整的当前语音实现**、本地记忆、安装器、测试和第三方声明。不包含维护者的密钥、聊天记录、录音、用户文件和私有开发历史。
+贾维斯是通过人机协作开发的 Windows 个人助手。这个仓库提供桌面助手、原生语音、本地记忆、安装器与测试。
+
+## 11 月 26 日更新
+
+- 用 `python run_jarvis_office.py --compare-csv before.csv after.csv` 比较两份本地 UTF-8 CSV。结果按行和列列出发生变化的字段，编号和公式都按文本比较。
+- 原生语音陪聊可在后续回答仍在生成时开始播报已核对的完整首句。[文章朗读工具](docs/ARTICLE_NARRATION.md)可将自己的段落与已确认的朗读方案合成为 WAV 文件。
+- [浏览器语音组件](web/README.md)提供回声文本比对、插话复核和字幕时序，可在浏览器或 Node.js 内独立运行。
+- [离线时间窗口计算器](agent_service/daily_window_feasibility.py)根据带时区偏移的开放时间、最晚入场时刻、个人空档和停留时长算出可行的入场区间。[带跨日与夏令时的示例](tests/test_daily_window_feasibility.py)
 
 ## 已实现
 

@@ -238,6 +238,12 @@ class CloudClient:
     def complete(self, system, user, max_tokens=1024, images_png=None):
         return self._complete(system, user, max_tokens, images_png)
 
+    def _completion_body(self, body):
+        return body
+
+    def _read_completion(self, response, started):
+        return json.loads(self._read(response, started))
+
     def complete_chat(self, messages, tools, max_tokens=4096):
         """One native OpenAI chat turn through the same persistent cost ledger.
 
@@ -304,6 +310,7 @@ class CloudClient:
             body.update(max_completion_tokens=max_tokens, reasoning_effort='none',
                         service_tier='default', store=False,
                         prompt_cache_options={'mode': 'implicit', 'ttl': '30m'})
+        body = self._completion_body(body)
         try:
             encoded = json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         except UnicodeError:
@@ -405,9 +412,9 @@ class CloudClient:
             session.cookies.clear()
             started = self.clock()
             self._check_cancelled()
-            data = json.loads(self._read(session.post(api + "/chat/completions", data=encoded,
+            data = self._read_completion(session.post(api + "/chat/completions", data=encoded,
                                   headers={**headers, "Content-Type": "application/json"},
-                                  **self._request_options(options, started, MIN_PAID_WINDOW_SECONDS)), started))
+                                  **self._request_options(options, started, MIN_PAID_WINDOW_SECONDS)), started)
             actual_model = data.get("model") if isinstance(data, dict) else None
             self.last_call["returned_model"] = actual_model if isinstance(actual_model, str) and len(actual_model) < 100 else "invalid"
             if actual_model != model:

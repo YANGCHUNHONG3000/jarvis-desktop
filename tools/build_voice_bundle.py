@@ -13,6 +13,7 @@ SEEDS = ['run_jarvis_voice_cloud.py','launch_jarvis_voice_cloud.py',
          'agent_service/voice_onboarding.py','agent_service/voice_memory_backend.py',
          'agent_service/voice_memory_worker.py','agent_service/voice_realtime_window.py']
 SEEDS += ['agent_service/voice_device_watch.py']
+SEEDS += ['tools/article_reading.py']
 ASSETS = ['启动贾维斯语音.cmd','导出诊断日志.cmd','朋友测试说明.txt',
           'installers/Start-JarvisVoice.ps1','installers/Export-JarvisLogs.ps1','installers/voice-bootstrap.json',
           'requirements-voice-realtime.txt','requirements-voice-cloud.txt','requirements-voice-memory.txt','requirements-voice-initiative.txt',
@@ -21,11 +22,12 @@ ASSETS = ['启动贾维斯语音.cmd','导出诊断日志.cmd','朋友测试说�
           'assets/voice_avatar/dragon-chibi.ico',
           'assets/voice_avatar/manifest.json','assets/voice_avatar/ASSET_NOTES.md','assets/voice_avatar/prompts.json',
           'docs/VOICE_AVATAR.md','docs/VOICE_MEMORY.md','docs/VOICE_CONTINUITY.md','docs/VOICE_DIAGNOSTICS.md','docs/VOICE_DEVICES.md',
+          'docs/ARTICLE_NARRATION.md',
           'assets/voice_wake/model.json','assets/voice_wake/MODEL_CARD.md',
           'agent_service/_vendor/NOTICE','agent_service/_vendor/PIPECAT-LICENSE',
           'agent_service/_vendor/APACHE-LICENSE','agent_service/_vendor/OPEN-LLM-VTUBER-LICENSE',
           'agent_service/_vendor/FUNASR-MODEL-LICENSE','agent_service/_vendor/WORKBUDDY-PET-LICENSE',
-          'agent_service/_vendor/SOUNDCARD-LICENSE']
+          'agent_service/_vendor/SOUNDCARD-LICENSE','agent_service/_vendor/IJSON-LICENSE']
 
 
 def source_closure():

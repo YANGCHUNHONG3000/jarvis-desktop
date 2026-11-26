@@ -25,3 +25,8 @@ SoundCard 0.4.6, BSD 3-clause, Copyright (c) 2016 Bastian Bechtold.
 https://github.com/bastibe/SoundCard
 Used only for live WASAPI endpoint discovery in an isolated worker; its audio
 recording/playback implementations are not used. See SOUNDCARD-LICENSE.
+
+ijson 3.6.0, BSD-3-Clause AND ISC (bundled YAJL).
+https://github.com/ICRAR/ijson
+Used as an installed incremental JSON parser for validated voice sentence streams.
+See IJSON-LICENSE for the upstream copyright and license notices.

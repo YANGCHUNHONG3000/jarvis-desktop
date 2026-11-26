@@ -592,9 +592,14 @@ class NativeDSHPanel:
     def inspect_current(self):
         task_id = self.current_id
         if task_id:
-            self._work('inspect', lambda: self.store.inspect(task_id))
+            def inspect():
+                from .dsh_csv_edit_summary import history_summary
 
-    def _show(self, record):
+                record = self.store.inspect(task_id)
+                return record, history_summary(self.store, record)
+            self._work('inspect', inspect)
+
+    def _show(self, record, csv_edit_summary=None):
         self.record = record
         self.current_id = record['id']
         label = LABELS.get(record['status'], record['status'])
@@ -612,6 +617,8 @@ class NativeDSHPanel:
                          + scope_summary(record['agent_desktop_scope']))
         if record.get('message'):
             lines.append(str(record['message']))
+        if csv_edit_summary:
+            lines.append(csv_edit_summary)
         self.scope_controls.applied.set('上方范围只用于下一次提交；历史任务的已批准范围显示在结果区。')
         if record.get('final_text'):
             lines.append('DSH 回复（请核对结果与未完成部分）：\n' + str(record['final_text']))
@@ -764,6 +771,8 @@ class NativeDSHPanel:
                         self.status.set('主界面任务已带入，候选窗口已刷新；请核对来源并选择本次范围。')
                 elif kind == 'agent-desktop-windows':
                     self.agent_desktop_controls.show_windows(result)
+                elif kind == 'inspect':
+                    self._show(*result)
                 else:
                     self._show(result)
                     if kind == 'execute' and result.get('status') == 'execution_completed':

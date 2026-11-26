@@ -16,6 +16,35 @@ def _steps():
         "kind": "document", "title": "办公记录", "paragraphs": ["第一段"]}}]
 
 
+def test_compare_csv_from_cli_is_read_only_and_preserves_literal_text(tmp_path, capsys):
+    before, after = tmp_path / "before.csv", tmp_path / "after.CSV"
+    original = "id,note\r\n001,\"=2+2, 雪\"\r\n".encode("utf-8-sig")
+    edited = "id,note\n001,\"=2+2, 🧪\"\n".encode()
+    before.write_bytes(original)
+    after.write_bytes(edited)
+    calls = []
+    assert main(["--compare-csv", str(before), str(after)], execute=_executor(calls), repo_root=tmp_path) == 0
+    assert _output(capsys) == {"ok": True, "state": "compared", "comparison": {
+        "status": "different", "changes": [{
+            "data_row": 1, "column": 2, "column_name": "note", "before": "=2+2, 雪", "after": "=2+2, 🧪",
+        }]}}
+    assert not calls and sorted(tmp_path.iterdir()) == sorted([before, after])
+    assert before.read_bytes() == original and after.read_bytes() == edited
+
+
+def test_compare_csv_refuses_changed_structure_and_non_csv_path(tmp_path, capsys):
+    before, after = tmp_path / "before.csv", tmp_path / "after.csv"
+    before.write_bytes(b"id,value\n007,5\n")
+    after.write_bytes(b"id,value,unit\n007,5,kg\n")
+    args = ["--compare-csv", str(before), str(after)]
+    assert main(args, repo_root=tmp_path) == 1
+    assert _output(capsys) == {"ok": False, "state": "not_comparable",
+                               "comparison": {"status": "not_comparable", "reason": "column_count_changed"}}
+    other = after.rename(tmp_path / "after.txt")
+    assert main([*args[:2], str(other)], repo_root=tmp_path) == 1
+    assert _output(capsys)["error"] == "csv_path_invalid"
+
+
 def _executor(calls):
     def execute(spec, step_root, should_stop):
         assert not should_stop()

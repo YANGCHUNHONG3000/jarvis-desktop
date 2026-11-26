@@ -2,7 +2,14 @@
 
 [中文说明](README.zh-CN.md) · [Desktop setup](docs/QUICKSTART.md) · [Voice setup](docs/VOICE_INSTALL.md) · [Release checks](docs/RELEASE_CHECKS.md)
 
-An independent Windows personal assistant developed through human–AI collaboration. This release includes the desktop agent and **the complete current voice implementation**, local memory, installers, tests and third-party notices. OpenClaw is not required. Credentials, user data and private development history are not distributed.
+Jarvis is an independent Windows personal assistant developed through human–AI collaboration. This repository contains its desktop agent, native voice assistant, local memory, installers and tests.
+
+## November 26 update
+
+- Compare two local UTF-8 CSV files with `python run_jarvis_office.py --compare-csv before.csv after.csv`. The command reports changed fields by row and column and treats formulas and identifiers as text.
+- Native voice chat can start speaking the first validated sentence while the rest of an answer is arriving. The [article narration CLI](docs/ARTICLE_NARRATION.md) can turn your own paragraphs and an approved reading plan into a WAV file.
+- The [browser speech modules](web/README.md) expose echo comparison, interruption checks and caption timing. They run in a browser or Node.js with no service credentials.
+- Python applications can [check a time window](agent_service/daily_window_feasibility.py) against opening hours, a last-entry cutoff and the required length of a visit. The calculator accepts timestamps with explicit UTC offsets and works offline. [Worked examples](tests/test_daily_window_feasibility.py)
 
 ## Implemented capabilities
 

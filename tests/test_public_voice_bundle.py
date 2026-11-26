@@ -4,6 +4,13 @@ from tools import build_voice_bundle as bundle
 import pytest
 
 
+def test_article_cli_and_streaming_notices_ship_in_voice_bundle():
+    sources = bundle.source_closure()
+    assert {'tools/article_reading.py', 'agent_service/article_narration.py',
+            'agent_service/voice_cloud.py', 'agent_service/voice_streaming.py'} <= sources
+    assert {'docs/ARTICLE_NARRATION.md', 'agent_service/_vendor/IJSON-LICENSE'} <= set(bundle.ASSETS)
+
+
 def test_external_legacy_helper_is_not_exported_even_when_installed(tmp_path, monkeypatch):
     (tmp_path/'tts').mkdir()
     (tmp_path/'tts/__init__.py').write_text('',encoding='utf-8')

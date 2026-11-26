@@ -1,5 +1,30 @@
 # Public snapshot checks
 
+## November 26, 2026
+
+This update publishes selected changes for the desktop and native voice
+assistants, plus standalone browser speech modules. The public repository
+retains its own commit history and its original geometric avatar.
+
+- [CSV comparison](OFFICE_SOURCE_FORMATS.md) reads two local files or the
+  verified copies from a completed native task. Offline tests cover literal
+  formulas, leading zeros, embedded line breaks and changes in table structure.
+- [Article narration](ARTICLE_NARRATION.md) prepares a reading plan from text
+  supplied by the operator. Rendering uses an approved plan, local voice profile
+  and explicit spending limit. The native chat checks exercise sentence
+  streaming, interruption and usage accounting with simulated providers.
+- The [time-window calculator](../agent_service/daily_window_feasibility.py)
+  takes explicit timestamps and evaluates the overlap in UTC. Tests cover a
+  last-entry cutoff, an overnight visit and a repeated local hour.
+- The [browser modules](../web/README.md) have 12 offline tests using synthetic
+  text and waveforms. They cover when to interrupt, resume and display captions.
+  Browser-service deployment, microphone performance and ESP32 firmware are
+  outside this release.
+
+The local packaging check verified all 285 files against the voice bundle
+manifest and ran article preparation from the extracted package. The
+deterministic smoke completed two turns and passed all five invariants.
+
 ## 2026-11-14 desktop and complete voice source update
 
 This update exports a fixed committed source snapshot, not in-progress working

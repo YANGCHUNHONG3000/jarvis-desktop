@@ -7,6 +7,7 @@ voice calls across processes without changing any prior ledger entries.
 import asyncio
 import base64
 from contextlib import contextmanager
+from contextvars import ContextVar
 from decimal import Decimal, InvalidOperation
 from hashlib import sha256
 import json
@@ -38,6 +39,7 @@ ASR_RESOURCE = 'volc.bigasr.sauc.duration'
 TTS_URL = 'https://openspeech.bytedance.com/api/v3/tts/unidirectional/sse'
 PRICE_URL = 'https://docs.volcengine.com/docs/zh/doubao-voice/billing-instructions.md'
 SPEAKER = 'zh_female_vv_uranus_bigtts'
+ARTICLE_SPEAKERS = (SPEAKER, 'zh_male_m191_uranus_bigtts')
 ASR_MICRO_PER_SECOND = 2000   # 7.2 CNY/hour ceiling; not an invoice.
 TTS_MICRO_PER_CHAR = 1000    # 10 CNY/10k characters ceiling; not an invoice.
 MAX_PCM = 16000 * 2 * 30
@@ -87,6 +89,15 @@ def direct_session():
     session.trust_env = False
     session.proxies.clear()
     return session
+
+
+def tts_request_bytes(text, speaker, control):
+    params = {'text': text.strip(), 'speaker': speaker, 'audio_params': {'format': 'pcm', 'sample_rate': 24000}}
+    if control is not None:
+        params['audio_params']['speech_rate'] = control['speech_rate']
+        params['additions'] = json.dumps({'context_texts': [control['context_text']]}, ensure_ascii=False)
+    body = {'user': {'uid': 'jarvis-voice'}, 'req_params': params}
+    return json.dumps(body, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
 
 
 def voice_row_digest(row):
@@ -181,8 +192,32 @@ class VoiceLedger(BudgetLedger):
         return super().reserve(amount_micro,bound_hash)
 
 
+_paid_scope = ContextVar('jarvis_paid_voice_scope', default=None)
+
+
+@contextmanager
+def voice_stream_parent(ledger, reservation):
+    """Only the current locked model request may lend admission to its TTS."""
+    scope=_paid_scope.get()
+    _require(scope is not None and scope['path']==ledger.path.resolve() and scope['kind']=='llm'
+        and type(reservation) is str, 'voice_stream_scope_invalid')
+    _require(set(pending_voice_reservations(ledger.path))=={reservation},'voice_prior_effect_unknown')
+    previous=scope.get('parent');scope['parent']=reservation
+    try:yield
+    finally:scope['parent']=previous
+
+
 @contextmanager
 def paid_voice_scope(ledger):
+    scope=_paid_scope.get()
+    borrowed=(scope is not None and scope['path']==ledger.path.resolve() and scope['kind']=='llm'
+        and ledger.kind=='tts' and scope.get('parent') is not None)
+    if borrowed:
+        _require(set(pending_voice_reservations(ledger.path))=={scope['parent']},'voice_prior_effect_unknown')
+        token=_paid_scope.set(dict(path=scope['path'],kind='tts',parent=None))
+        try:yield
+        finally:_paid_scope.reset(token)
+        return
     lock = FileLock(str(ledger.path) + '.voice.lock', timeout=0)
     try:
         lock.acquire()
@@ -190,7 +225,9 @@ def paid_voice_scope(ledger):
         raise VoiceCloudError('voice_call_in_progress') from None
     try:
         _require(not pending_voice_reservations(ledger.path), 'voice_prior_effect_unknown')
-        yield
+        token=_paid_scope.set(dict(path=ledger.path.resolve(),kind=ledger.kind,parent=None))
+        try:yield
+        finally:_paid_scope.reset(token)
     finally:
         lock.release()
 
@@ -261,6 +298,31 @@ def sse_lines(response, stop, started):
 
 
 class VoiceDeepSeekClient(CloudClient):
+    supports_reply_stream = True
+
+    def _completion_body(self,body):
+        if getattr(self,'_stream_receiver',None) is None:return body
+        from .voice_streaming import stream_system
+        body={**body,'stream':True,'stream_options':{'include_usage':True}}
+        receiver=self._stream_receiver
+        body['messages']=[{**body['messages'][0],'content':stream_system(body['messages'][0]['content'],
+            initiative=getattr(receiver,'initiative_enabled',False),workbuddy=getattr(receiver,'workbuddy_enabled',False))},*body['messages'][1:]]
+        return body
+
+    def _read_completion(self,response,started):
+        receiver=getattr(self,'_stream_receiver',None)
+        if receiver is None:return super()._read_completion(response,started)
+        from .voice_streaming import read_completion
+        return read_completion(self,response,started,receiver)
+
+    def complete_stream(self,system,payload,receiver):
+        self._stream_receiver=receiver
+        try:
+            result=self.complete(system,payload,max_tokens=None)
+            receiver.finish()
+            return result
+        finally:self._stream_receiver=None
+
     def __init__(self, *, voice_permission=PERMISSION, ledger=None, session=None,
                  permission_path=MODEL_PERMISSION, should_stop=lambda: False, **kwargs):
         self.voice_permission = Path(voice_permission)
@@ -323,7 +385,7 @@ class VoiceDeepSeekClient(CloudClient):
         return super()._read(response, started, limit=limit)
 
     def reply(self, system, history, user, *, memory_context=None,acoustic_context=None,voice_persona=None,initiative_context=None,
-              capabilities=None, images_png=None, admit_extra=None, workbuddy_turn=None):
+              capabilities=None, images_png=None, admit_extra=None, workbuddy_turn=None,on_stream=None):
         _require(type(history) is list and type(user) is str and bool(user.strip()),
                  'voice_chat_input_invalid')
         from .voice_time import current_time_context, TIME_GUIDE
@@ -339,7 +401,7 @@ class VoiceDeepSeekClient(CloudClient):
             from .voice_capabilities import capability_reply
             return capability_reply(self, system, content, capabilities, images_png, voice_persona,
                 initiative_context, admit_extra if admit_extra is not None else lambda stage: None,
-                workbuddy_turn=workbuddy_turn)
+                workbuddy_turn=workbuddy_turn,on_stream=on_stream)
         _require(not images_png, 'voice_vision_provider_required')
         if initiative_context is not None:
             from .voice_initiative_policy import POLICY, FEEDBACK_GUIDE
@@ -421,6 +483,8 @@ class DoubaoVoice:
         from .voice_emotion import asr_request
         encoded=json.dumps(asr_request(emotion)).encode('utf-8')
         request_id=request_id if request_id is not None else uuid.uuid4().hex
+        # Local dependency failure must happen before any paid reservation.
+        from asr.volc_core import _frame, _hdr, _audio_frame, _parse_server
         with paid_voice_scope(self.asr_ledger):
             prices, key = self._prepare()
             resource = self._prepared_resource
@@ -489,6 +553,14 @@ class DoubaoVoice:
         raise VoiceCloudError('voice_asr_final_missing')
 
     def synthesize(self, text, *, voice_control=None):
+        yield from self._synthesize(text, SPEAKER, voice_control)
+
+    def synthesize_article(self, text, *, speaker, voice_control):
+        """The article caller supplies the stock voice selected for this reading."""
+        _require(speaker in ARTICLE_SPEAKERS, 'article_speaker_invalid')
+        yield from self._synthesize(text, speaker, voice_control)
+
+    def _synthesize(self, text, speaker, voice_control):
         _require(type(text) is str and bool(text.strip()), 'voice_tts_input_invalid')
         text = text.strip()
         if voice_control is not None:
@@ -502,18 +574,14 @@ class DoubaoVoice:
             bound = len(text.encode('utf-8')) + 16
             reserve = bound * TTS_MICRO_PER_CHAR
             request_id = uuid.uuid4().hex
-            body = {'user':{'uid':'jarvis-voice'}, 'req_params':{'text':text,'speaker':SPEAKER,
-                'audio_params':{'format':'pcm','sample_rate':24000}}}
-            if voice_control is not None:
-                body['req_params']['audio_params']['speech_rate']=voice_control['speech_rate']
-                body['req_params']['additions']=json.dumps({'context_texts':[voice_control['context_text']]},ensure_ascii=False)
-            encoded = json.dumps(body,ensure_ascii=False,separators=(',',':')).encode('utf-8')
+            encoded = tts_request_bytes(text, speaker, voice_control)
             reservation = self.tts_ledger.reserve(reserve, sha256(encoded).hexdigest())
             self.last_tts = {'reservation_id':reservation,'request_id':request_id,'state':'pending',
                 'network':'direct','tls_verified':True,'endpoint':TTS_URL,'resource':'seed-tts-2.0',
-                'speaker':SPEAKER,'prices':prices,'reserved_micro':reserve,'input_characters':len(text)}
+                'speaker':speaker,'prices':prices,'reserved_micro':reserve,'input_characters':len(text)}
             if voice_control is not None:self.last_tts['voice_control']=dict(voice_control)
             started, total, final, reported = time.monotonic(), 0, False, None
+            pcm_hash = sha256()
             headers = {'X-Api-Key':key,'X-Api-Resource-Id':'seed-tts-2.0',
                 'X-Api-Request-Id':request_id,'X-Control-Require-Usage-Tokens-Return':'*',
                 'Content-Type':'application/json'}
@@ -548,6 +616,7 @@ class DoubaoVoice:
                             data = base64.b64decode(audio,validate=True)
                             _require(data and len(data)%2==0,'voice_tts_pcm_invalid')
                             total += len(data)
+                            pcm_hash.update(data)
                             if total==len(data):self.last_tts['first_pcm_seconds']=round(time.monotonic()-started,3)
                             yield data
                 _require(final and reported is not None and total>0,'voice_tts_final_or_pcm_missing')
@@ -555,8 +624,10 @@ class DoubaoVoice:
                 cost = units*TTS_MICRO_PER_CHAR
                 self.tts_ledger.settle(reservation,cost,{'kind':'doubao_tts','input_characters':len(text),
                     'reported_characters':reported,'micro_per_character_ceiling':TTS_MICRO_PER_CHAR,
+                    'pcm_sha256':pcm_hash.hexdigest(),'pcm_bytes':total,
                     'accounting':'conservative_ceiling_not_invoice'})
                 self.last_tts.update(state='settled',charged_micro=cost,output_pcm_bytes=total,
+                    reported_characters=reported,pcm_sha256=pcm_hash.hexdigest(),
                     output_audio_seconds=total/48000,elapsed_seconds=round(time.monotonic()-started,3))
             except GeneratorExit:
                 self.last_tts['state']='unknown'

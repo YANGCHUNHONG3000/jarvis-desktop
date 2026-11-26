@@ -2,8 +2,10 @@
 
 import argparse
 import json
+import os
 from pathlib import Path
 import re
+import stat
 import uuid
 
 from agent_service.office_workflow import run_office_workflow, validate_steps
@@ -36,6 +38,28 @@ def _linked(path):
         if current == current.parent:
             return False
         current = current.parent
+
+
+def _read_csv_snapshot(value):
+    from agent_service.csv_edit_difference import MAX_SNAPSHOT_BYTES
+
+    path = Path(value).absolute()
+    if (str(path).startswith(("\\\\", "//")) or ":" in str(path)[len(path.drive):]
+            or path.suffix.casefold() != ".csv" or _linked(path) or not path.is_file()):
+        raise ValueError("csv_path_invalid")
+    with path.open("rb") as stream:
+        opened = os.fstat(stream.fileno())
+        if not stat.S_ISREG(opened.st_mode):
+            raise ValueError("csv_path_invalid")
+        data = stream.read(MAX_SNAPSHOT_BYTES + 1)
+        finished = os.fstat(stream.fileno())
+    current = path.stat()
+    if (not os.path.samestat(opened, current)
+            or (opened.st_size, opened.st_mtime_ns) != (finished.st_size, finished.st_mtime_ns)
+            or (finished.st_size, finished.st_mtime_ns) != (current.st_size, current.st_mtime_ns)
+            or len(data) != min(opened.st_size, MAX_SNAPSHOT_BYTES + 1)):
+        raise ValueError("csv_source_changed")
+    return data
 
 
 def _resume_root(value, repo_root):
@@ -127,10 +151,21 @@ def main(argv=None, *, execute=None, repo_root=None):
     group.add_argument("--resume", metavar="WORKFLOW", help="Existing owned workflow directory")
     group.add_argument("--show", metavar="WORKFLOW", help="Read an owned workflow without executing it")
     group.add_argument("--list", action="store_true", help="List owned workflows without executing them")
+    group.add_argument("--compare-csv", nargs=2, metavar=("BEFORE", "AFTER"),
+                       help="Compare two local UTF-8 CSV files by row and column")
+    comparing = False
     try:
         args = parser.parse_args(argv)
         base = Path(repo_root).resolve() if repo_root is not None else ROOT
-        if args.list:
+        if args.compare_csv:
+            from agent_service.csv_edit_difference import compare_csv_edits
+
+            comparing = True
+            difference = compare_csv_edits(*(_read_csv_snapshot(path) for path in args.compare_csv))
+            comparable = difference["status"] != "not_comparable"
+            result = {"ok": comparable, "state": "compared" if comparable else "not_comparable",
+                      "comparison": difference}
+        elif args.list:
             result = {"ok": True, "state": "listed", "workflows": _list_workflows(base)}
         elif args.show is not None:
             workflow_root, manifest = _resume_root(args.show, base)
@@ -151,14 +186,15 @@ def main(argv=None, *, execute=None, repo_root=None):
             result = run_office_workflow(steps, workflow_root, execute=execute)
     except KeyboardInterrupt:
         # The durable workflow intent determines whether an external effect ran.
-        result = {"ok": False, "state": "unknown", "error": "interrupted"}
+        result = {"ok": False, "state": "cancelled" if comparing else "unknown", "error": "interrupted"}
     except Exception as exc:
         code = str(exc) if isinstance(exc, ValueError) else "office_cli_failed"
         if not re.fullmatch(r"[a-z][a-z0-9_]{0,63}", code):
             code = "office_cli_failed"
         result = {"ok": False, "state": "failed", "error": code}
-    print(json.dumps(result, ensure_ascii=False, separators=(",", ":")))
-    return 0 if result.get("ok") is True and result.get("state") in {"succeeded", "listed", "shown"} else 1
+    # A redirected Windows console may not encode arbitrary CSV field text.
+    print(json.dumps(result, ensure_ascii=comparing, separators=(",", ":")))
+    return 0 if result.get("ok") is True and result.get("state") in {"succeeded", "listed", "shown", "compared"} else 1
 
 
 if __name__ == "__main__":

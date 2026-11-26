@@ -90,6 +90,19 @@ def test_direct_sessions_ignore_environment_proxy(monkeypatch):
     session.close()
 
 
+def test_protocol_dependency_failure_is_before_reservation_or_connection(setup,monkeypatch):
+    import builtins,sqlite3
+    voice,_,_=setup[0]()
+    original=builtins.__import__
+    def missing(name,*a,**kw):
+        if name=='asr.volc_core':raise ModuleNotFoundError('test local protocol missing')
+        return original(name,*a,**kw)
+    monkeypatch.setattr(builtins,'__import__',missing)
+    with pytest.raises(ModuleNotFoundError):voice.transcribe(b'\1\0'*16000)
+    with sqlite3.connect(setup[1]) as db:assert db.execute('select count(*) from reservations').fetchone()[0]==0
+    assert voice.last_asr is None
+
+
 def test_asr_tls_direct_final_and_conservative_billing(setup):
     make,db,_=setup;voice,calls,ws=make()
     assert voice.transcribe(b'\x01\0'*16000)=='你好'
@@ -179,6 +192,74 @@ def test_tts_streams_before_final_and_settles_only_after_final(setup):
     assert session.posts[0][1]['proxies']=={} and session.posts[0][1]['verify'] is True
     assert session.posts[0][1]['allow_redirects'] is False
     assert session.trust_env is False and session.proxies=={}
+
+
+def test_article_voice_and_resume_require_settled_matching_audio(setup, tmp_path, monkeypatch):
+    import hashlib
+    import wave
+    from decimal import Decimal
+    from tools import article_reading as reading
+
+    make, _, permission = setup
+    session = Session()
+    monkeypatch.setattr(reading, 'DoubaoVoice', lambda: make(session=session)[0])
+    blocks = ['春天来了。', '出门散步。']
+    plan = {'overall_style': '轻松自然。', 'sections': [
+        {'start': i, 'end': i, 'speech_rate': -7, 'style': 'storytelling', 'direction': '放松地读。'}
+        for i in (1, 2)]}
+    male = vc.ARTICLE_SPEAKERS[1]
+    folder = tmp_path / 'article'
+    limit = Decimal('1')
+    original_segment = reading._segment
+
+    def interrupt_before_second(voice, output, index, text, control, speaker):
+        if index == 2:
+            raise InterruptedError()
+        return original_segment(voice, output, index, text, control, speaker)
+
+    monkeypatch.setattr(reading, '_segment', interrupt_before_second)
+    with pytest.raises(InterruptedError):
+        reading.render(blocks, plan, folder, limit, speaker=male)
+    assert len(session.posts) == 1
+    # Simulate a crash between a settled ledger/write of the PCM and publication of its final receipt.
+    (folder / 'tts-01.json').unlink()
+    monkeypatch.setattr(reading, '_segment', original_segment)
+    result = reading.render(blocks, plan, folder, limit, speaker=male)
+    assert len(session.posts) == 2
+    for _, kwargs in session.posts:
+        assert json.loads(kwargs['data'])['req_params']['speaker'] == male
+        assert kwargs['headers']['X-Api-Resource-Id'] == 'seed-tts-2.0'
+    receipt = reading.read_json(folder / 'tts-01.json')
+    assert receipt['state'] == 'settled' and receipt['recovered_from_ledger'] is True
+    assert receipt['pcm_sha256'] == hashlib.sha256((folder / 'segment-01.pcm').read_bytes()).hexdigest()
+    with wave.open(str(result), 'rb') as wav:
+        assert wav.getframerate() == 24000 and wav.getnframes() == 480
+    assert reading.render(blocks, plan, folder, limit, speaker=male) == result
+    with pytest.raises(ValueError, match='different'):
+        reading.render(blocks, plan, folder, limit)
+    assert json.loads(permission.read_text()) == POLICY
+    (folder / 'segment-02.pcm').write_bytes(b'\0\0')
+    with pytest.raises(ValueError, match='PCM'):
+        reading.render(blocks, plan, folder, limit, speaker=male)
+    assert len(session.posts) == 2
+
+
+def test_article_render_rejects_unknown_without_second_post(setup, tmp_path, monkeypatch):
+    from decimal import Decimal
+    from tools import article_reading as reading
+
+    session = Session(Response(lines=[sse(data=b'\x01\0' * 240)]))
+    monkeypatch.setattr(reading, 'DoubaoVoice', lambda: setup[0](session=session)[0])
+    plan = {'overall_style': '自然。', 'sections': [
+        {'start': 1, 'end': 1, 'speech_rate': -5, 'style': 'storytelling', 'direction': '自然地读。'}]}
+    args = (['你好。'], plan, tmp_path / 'article', Decimal('1'))
+    with pytest.raises(ValueError, match='Unsupported'):
+        reading.render(*args, speaker='unapproved')
+    with pytest.raises(vc.VoiceCloudError, match='unknown'):
+        reading.render(*args)
+    with pytest.raises(ValueError, match='settled'):
+        reading.render(*args)
+    assert len(session.posts) == 1
 
 
 @pytest.mark.parametrize('lines',[

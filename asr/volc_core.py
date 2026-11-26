@@ -20,7 +20,6 @@ import uuid
 
 import websockets
 
-from config import VOLC_API_KEY
 from utils.logger import get_logger
 
 logger = get_logger("asr")
@@ -32,9 +31,13 @@ WSS = "wss://openspeech.bytedance.com/api/v3/sauc/bigmodel"
 TIMEOUT_S = 8
 RETRIES = 1
 
-# 避免循环依赖：config.VOLC_API_KEY 来自本地 VOLC_API_KEY.txt
-if not VOLC_API_KEY or len(str(VOLC_API_KEY).strip()) < 20:
-    raise RuntimeError("VOLC_API_KEY 未正确配置（asr/volc_core.py 加载失败，检查 VOLC_API_KEY.txt）")
+def _legacy_key():
+    # The binary protocol helpers are also used by the independent DPAPI/BYOK
+    # voice provider. Only the legacy transport requires the legacy config key.
+    from config import VOLC_API_KEY
+    if not VOLC_API_KEY or len(str(VOLC_API_KEY).strip()) < 20:
+        raise RuntimeError("VOLC_API_KEY 未正确配置（旧ASR传输需要本地配置）")
+    return VOLC_API_KEY
 
 
 def _hdr(mtype, flags, ser, comp):
@@ -99,8 +102,9 @@ def _parse_server(blob: bytes):
 
 
 async def _transcribe_once(pcm16: bytes) -> str:
+    key = _legacy_key()
     headers = {
-        "X-Api-Key": VOLC_API_KEY,
+        "X-Api-Key": key,
         "X-Api-Resource-Id": RESOURCE_ID,
         "X-Api-Request-Id": str(uuid.uuid4()),
         "X-Api-Connect-Id": str(uuid.uuid4()),

@@ -424,6 +424,41 @@ class RealtimeConversation:
         voice.last_asr = voice.last_tts = None
         tts_started, tts_admitted, total = False, False, 0
         tts_calls, synthesized = [], 0
+        tts_phase=None
+        streamed=[];stream_pending='';stream_active=False
+        def synthesize_parts(parts):
+            nonlocal tts_started,tts_admitted,total,synthesized,tts_phase
+            for part in parts:
+                if tts_calls:
+                    if not self.wait_tts_prefetch(job):return
+                    if self.output_stopped(job):return
+                self.admit(job,'synthesizing');tts_admitted=True
+                if tts_phase is None:
+                    tts_phase=time.monotonic();job.spool=ReplyAudioSpool()
+                    self.update(job,rendered_start_bytes=getattr(self.runtime.player,'_bytes_rendered',0))
+                if not part.strip():synthesized+=len(part);continue
+                voice.last_tts=None
+                try:
+                    chunks=(voice.synthesize(part,voice_control=self.expression.tts_control(job.row['voice_control']))
+                        if self.expression is not None else voice.synthesize(part))
+                    for data in chunks:
+                        if not data:continue
+                        if not tts_started:
+                            tts_started=True
+                            with self.lock:self.emit(job,RuntimeEvent.TTS_STARTED)
+                            self.update(job,first_pcm_monotonic=time.monotonic(),
+                                first_pcm_from_segment_end_seconds=round(time.monotonic()-job.row['segment_end_monotonic'],3),
+                                first_pcm_from_tts_seconds=round(time.monotonic()-tts_phase,3))
+                            job.pump_thread=threading.Thread(target=self.pump_audio,args=(job,),name='ReplyAudioPlaybackPump',daemon=True)
+                            job.pump_thread.start()
+                        total+=len(data)
+                        if not self.output_stopped(job):
+                            try:job.spool.append(data)
+                            except OSError:
+                                self.update(job,output_error='voice_audio_buffer_failed');self.stop_output(job,'audio_buffer_failed')
+                    synthesized+=len(part)
+                finally:
+                    if voice.last_tts is not None:tts_calls.append(deepcopy(voice.last_tts))
         try:
             phase=time.monotonic()
             if job.row.get('origin')=='initiative':
@@ -492,6 +527,32 @@ class RealtimeConversation:
                         lambda: self.stop_event.is_set() or job.interrupted.is_set(),
                         lambda value: self.update(job, workbuddy=deepcopy(value)),
                         authorize_workbuddy_policy if initiative_context is not None else None)
+                def on_stream(control,policy,part):
+                    nonlocal stream_active,stream_pending
+                    if part is None:
+                        self.admit(job,'thinking')
+                        if initiative_context is not None:
+                            receipt=self.initiative.apply_feedback(policy,text,job.row['id'],initiative_revision,with_receipt=True)
+                            workbuddy_policy_receipts.append(receipt)
+                            self.update(job,initiative_feedback_status='parsed_json' if policy is not None else 'missing')
+                            if not receipt['accepted']:
+                                self.update(job,initiative_feedback_error=receipt['error'])
+                                raise VoiceCloudError('voice_initiative_feedback_rejected')
+                            if receipt['quiet']:
+                                self.update(job,quiet_requested=True);self.interrupt('user_requested_quiet');raise TurnInterrupted()
+                        stream_active=True;self.update(job,voice_control=deepcopy(control),reply_streaming=True)
+                        return
+                    streamed.append(part);stream_pending+=part
+                    if self.output_stopped(job):return
+                    if not tts_calls:stream_pending=stream_pending.lstrip()
+                    if not tts_calls or len(stream_pending)>=80:
+                        available=stream_pending.rstrip();stream_pending=stream_pending[len(available):]
+                        if available:
+                            self.update(job,reply=''.join(streamed).strip())
+                            synthesize_parts(tts_transport_parts(available))
+                on_stream.on_error=lambda:self.stop_output(job,'stream_failed') if job.spool is not None else None
+                if getattr(model,'supports_reply_stream',False) and self.expression is not None and self.capabilities is not None:
+                    extra['on_stream']=on_stream
                 phase = time.monotonic()
                 if self.expression is not None:
                     if manual:
@@ -536,55 +597,15 @@ class RealtimeConversation:
                     model_receipt=(model.last_call if model is not None else job.initiative['receipt']))
                 with self.lock:self.memory_state.update(status)
                 self.update(job,memory_reply_saved=True)
-            self.admit(job, 'synthesizing')
-            tts_admitted = True
-            phase = time.monotonic()
-            job.spool = ReplyAudioSpool()
-            self.update(job, rendered_start_bytes=getattr(self.runtime.player, '_bytes_rendered', 0))
-            for part_number, part in enumerate(tts_transport_parts(reply)):
-                if part_number:
-                    if not self.wait_tts_prefetch(job):
-                        break
-                    try:
-                        self.admit(job, 'synthesizing')
-                    except TurnInterrupted:
-                        break
-                if not part.strip():
-                    synthesized += len(part)
-                    continue
-                voice.last_tts = None
-                try:
-                    chunks=(voice.synthesize(part,voice_control=self.expression.tts_control(job.row['voice_control']))
-                        if self.expression is not None else voice.synthesize(part))
-                    for data in chunks:
-                        if not data:
-                            continue
-                        if not tts_started:
-                            tts_started = True
-                            with self.lock:
-                                self.emit(job, RuntimeEvent.TTS_STARTED)
-                            self.update(job, first_pcm_monotonic=time.monotonic(),
-                                first_pcm_from_segment_end_seconds=round(time.monotonic()-job.row['segment_end_monotonic'], 3),
-                                first_pcm_from_tts_seconds=round(time.monotonic()-phase, 3))
-                            job.pump_thread = threading.Thread(target=self.pump_audio, args=(job,),
-                                name='ReplyAudioPlaybackPump', daemon=True)
-                            job.pump_thread.start()
-                        total += len(data)
-                        if not self.output_stopped(job):
-                            try:
-                                job.spool.append(data)
-                            except OSError:
-                                self.update(job, output_error='voice_audio_buffer_failed')
-                                self.stop_output(job, 'audio_buffer_failed')
-                    synthesized += len(part)
-                finally:
-                    if voice.last_tts is not None:
-                        tts_calls.append(deepcopy(voice.last_tts))
+            if stream_active:
+                if ''.join(streamed).strip()!=reply:raise VoiceCloudError('voice_stream_reply_mismatch')
+                if stream_pending.strip() and not self.output_stopped(job):synthesize_parts(tts_transport_parts(stream_pending.rstrip()))
+            else:synthesize_parts(tts_transport_parts(reply))
             if not total:
                 raise VoiceCloudError('voice_no_pcm')
             self.emit(job, RuntimeEvent.TTS_DONE)
             self.update(job, generated_pcm_bytes=total,
-                tts_drain_completed=True, tts_seconds=round(time.monotonic()-phase, 3),
+                tts_drain_completed=True, tts_seconds=round(time.monotonic()-(tts_phase or time.monotonic()), 3),
                 synthesized_characters=synthesized, tts_text_complete=synthesized == len(reply))
             job.spool.finish(True)
             if job.pump_thread is not None:
@@ -593,6 +614,10 @@ class RealtimeConversation:
                 raise VoiceCloudError(job.row['output_error'])
             self.update(job, producer_state='completed')
         except TurnInterrupted:
+            if tts_started and not job.row.get('tts_drain_completed'):
+                self.emit(job,RuntimeEvent.TTS_DONE)
+                self.update(job,tts_drain_completed=True,generated_pcm_bytes=total,synthesized_characters=synthesized,
+                    tts_text_complete=False)
             self.update(job, producer_state='interrupted')
         except Exception as exc:
             # Retain failed no-PCM lifecycle; never invent a first-PCM event.
